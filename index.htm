@@ -502,6 +502,14 @@ a.navbtn{text-decoration:none;text-align:center;display:inline-block;}
  .teacher-radar-editor svg{height:28vh;max-height:240px;}
  .teacher-radar-editor .radar-save-status{display:inline;font-size:.65rem;}
 }
+
+.rotation-segment[data-rotation-student]{appearance:none;border:0;padding:0;cursor:pointer;min-width:0;font:inherit;}
+.rotation-segment[data-rotation-student]:focus-visible{outline:2px solid white;outline-offset:-3px;}
+.rotation-shuffle{float:right;margin:0 0 2px 6px;font-size:.68rem;padding:2px 6px;border:1px solid var(--line);border-radius:6px;background:var(--surface-2);color:var(--ink);cursor:pointer;}
+.rotation-progress{font-size:.88rem;margin-bottom:12px}.rotation-progress ul{padding-left:1.25rem;}
+.app-dialog [hidden]{display:none!important}.equipment-group-order li{display:flex;align-items:center;gap:6px;margin:5px 0}.equipment-group-order li span{flex:1}.equipment-group-order button{padding:6px;border-radius:6px;border:1px solid var(--line);background:var(--surface-2);color:var(--ink);}
+.topic-fit{margin:6px 0}.topic-fit .navbtn{font-size:.78rem;padding:5px 4px;}
+@media(max-width:540px){.topbar:not(.topbar-teacher) .tabs{flex-wrap:wrap}.topbar:not(.topbar-teacher) .tabs .navbtn{flex:1 0 23%;}}
 </style>
 </head>
 <body>
@@ -682,7 +690,7 @@ function deriveTeacherGalleryData(){
   return {
     rows: (teacherView.rows||[]).map(function(r){
       return { workCode:r.workCode, studentName:r.studentName, studentSeat:r.studentSeat, title:r.title, assignment:r.assignment,
-               driveLink:r.driveLink, criteria:r.criteria, perCrit:r.perCrit, overall:r.overall, baseOverall:r.baseOverall, bonus:r.bonus||0, bonusNote:r.bonusNote||null, returned:r.returned||null, count:r.count, teacherOverall:r.teacherOverall, teacherScoredAt:r.teacherScoredAt, unlocked:true };
+               driveLink:r.driveLink, criteria:r.criteria, perCrit:r.perCrit, overall:r.overall, baseOverall:r.baseOverall, bonus:r.bonus||0, bonusNote:r.bonusNote||null, returned:r.returned||null, count:r.count, teacherOverall:r.teacherOverall, teacherScoredAt:r.teacherScoredAt, topicFit:r.topicFit, unlocked:true };
     }),
     criteria: criteriaUnionClient(teacherView.rows.map(function(r){return r.criteria||cfg.criteria;})), assignmentCriteria: cfg.assignmentCriteria||{}, assignments: cfg.assignments||[],
     revealMinReviewers: cfg.revealMinReviewers, revealMinReviews: cfg.revealMinReviews, revealProgress: {}
@@ -1564,7 +1572,7 @@ function previewFrameHtml(embed){
 }
 function criterionRow(c){
   var dots = [1,2,3,4,5].map(function(n){
-    return '<button type="button" class="score-dot" data-key="'+escapeAttr(c.key)+'" data-val="'+n+'">'+n+'</button>';
+    return '<button type="button" class="score-dot" data-key="'+escapeAttr(c.key)+'" data-val="'+n+'">'+(c.key==='overall'?'★ '+n:n)+'</button>';
   }).join('');
   return '<div class="criterion"><span class="crit-label">'+escapeHtml(c.label)+'</span><div class="score-dots">'+dots+'</div></div>';
 }
@@ -1636,7 +1644,7 @@ function screenReview(){
       previewFrameHtml(embed) +
       (work.title ? '<p class="work-title">「'+escapeHtml(work.title)+'」</p>' : '') +
       '<form id="scoreForm" class="score-form" data-work="'+escapeAttr(work.id)+'">' +
-        criterionRow({key:'overall',label:'整體評分（1～5 分）'}) +
+        reviewView.criteria.map(criterionRow).join('') +
         '<button type="submit" class="btn btn-primary" id="scoreSubmit" disabled>'+(loading?'送出中...':'送出評分')+'</button>' +
       '</form>' +
     '</div>'
@@ -1688,7 +1696,7 @@ function assignmentTextColorFor(assignments, a){
 function radarChartSvg(criteria, perCrit, size, fontScale){
   var n = criteria.length;
   if(!n) return '';
-  if(n<3) return '<div style="padding:16px">'+criteria.map(function(c){var v=perCrit[c.key];return '<div style="margin-bottom:16px"><div>'+escapeHtml(c.label)+'：'+(v==null?'—':v.toFixed(2))+'</div><div style="height:10px;background:rgba(255,255,255,0.2);border-radius:5px"><div style="height:100%;width:'+(v==null?0:Math.min(100,v/5*100))+'%;background:var(--accent);border-radius:5px"></div></div></div>';}).join('')+'</div>';
+  if(n<=3) return '<div style="padding:16px">'+criteria.map(function(c){var v=perCrit[c.key];return '<div style="margin-bottom:16px"><div>'+escapeHtml(c.label)+'：'+(v==null?'—':v.toFixed(2))+'</div><div style="height:10px;background:rgba(255,255,255,0.2);border-radius:5px"><div style="height:100%;width:'+(v==null?0:Math.min(100,v/5*100))+'%;background:var(--accent);border-radius:5px"></div></div></div>';}).join('')+'</div>';
   var cx = size/2, cy = size/2, r = size*0.34, maxVal = 5;
   function pointFor(i, val){
     var angle = (Math.PI*2*i/n) - Math.PI/2;
@@ -2487,8 +2495,9 @@ function patchEquipmentDisplay(){
   }
   // 教師頁面的「器材輪值總覽」是純顯示、裡面沒有任何輸入框，所以不用擔心
   // 打斷老師正在填的教師設定／器材管理表單，可以放心每次都直接整段換新。
+  var groupSlot=document.getElementById('equipmentGroupSlot');if(groupSlot&&!groupOrderDraft&&!isEditingFormField()&&!document.querySelector('dialog[open]'))groupSlot.innerHTML=equipmentGroupHtml();
   var teacherSlot = document.getElementById('teacherEquipOverviewSlot');
-  if(teacherSlot) teacherSlot.innerHTML = teacherEquipmentOverviewHtml(equipmentData);
+  if(teacherSlot&&!teacherSlot.contains(document.activeElement)) teacherSlot.innerHTML = teacherEquipmentOverviewHtml(equipmentData);
   // 這塊裡面的「確認」checkbox是老師勾好、按確認才送出的暫存操作，
   // 沒有 isEditingFormField() 保護的話，每次背景輪詢都會整段換新，
   // 把老師還沒按確認的勾選狀態洗掉，所以要跟表單輸入框一樣受保護。
@@ -2556,6 +2565,7 @@ function buildEquipSegments(order,perMs,elapsed,waivedSeats,waiverEvents){
     if(target<0||segments[target].waived) return;
     var active=segments.findIndex(function(s){return !s.waived&&time<s.start+s.duration;});
     if(active<0||target<active) return;
+    if(event.toSeat!=null){applyEquipmentTransfer_(segments,target,event.toSeat,time);return;}
     segments[target].waived=true;
     var from=active,lockedEnd=time;
     if(target===active){segments[active].duration=Math.max(0,time-segments[active].start);from=active+1;}
@@ -2594,7 +2604,7 @@ function equipGroupState(eq, group){
   var elapsed = equipmentElapsedMs(eq,Date.now());
   var autoPaused=eq.clockVersion===2&&eq.autoPauseEnabled!==false&&!inClassAt(eq.classSchedule||defaultClassSchedule(),Date.now());
   var waivedSeats = (group && group.waivedSeats) || [];
-  var events=((group&&group.waiverLog)||[]).map(function(e){return {seat:e.seat,elapsedMs:e.elapsedMs==null?Math.max(0,(e.at||eq.startedAt)-eq.startedAt-(eq.pausedTotalMs||0)):e.elapsedMs};});
+  var events=((group&&group.waiverLog)||[]).map(function(e){return {seat:e.seat,toSeat:e.toSeat,elapsedMs:e.elapsedMs==null?Math.max(0,(e.at||eq.startedAt)-eq.startedAt-(eq.pausedTotalMs||0)):e.elapsedMs};});
   var built = buildEquipSegments(order, perMs, elapsed, waivedSeats,events);
   var segments = built.segments, cycleMs = built.totalMs;
   if(eq.endedAt || elapsed >= cycleMs){
@@ -2637,7 +2647,7 @@ function nextActiveIndex(state){
   }
   return (state.currentIndex+1) % n;
 }
-function timelineHtml(state, compact){
+function timelineHtml(state, compact, teacher){
   var order = state.order||[];
   if(!order.length) return '';
   var segments = state.segments; // 還沒開始計時（!state.active）時是 null，改用等寬預覽
@@ -2653,10 +2663,11 @@ function timelineHtml(state, compact){
     var style = 'flex:'+flexBasis+' 1 0;' + (waived
       ? 'background:var(--surface-2);color:var(--ink-soft);opacity:0.65;'
       : 'background:'+swatchColorFor(colorName)+';color:'+swatchTextFor(colorName)+';');
-    return '<div class="rotation-segment'+(state.active && i===state.currentIndex && !waived?' rotation-seg-active':'')+'" style="'+style+'">' +
+    var tag=teacher?'button':'div', attrs=teacher?' type="button" data-rotation-student="'+escapeAttr(p.seat)+'" data-name="'+escapeAttr(p.name)+'"':'';
+    return '<'+tag+attrs+' class="rotation-segment'+(state.active && i===state.currentIndex && !waived?' rotation-seg-active':'')+'" style="'+style+'">' +
       '<span class="rotation-seat">'+escapeHtml(stripLeadingZero(p.seat))+'號</span>' +
       '<span class="rotation-name">'+(waived?'已放棄':escapeHtml(p.name))+'</span>' +
-    '</div>';
+    '</'+tag+'>';
   }).join('');
   var playhead = state.active ? '<div class="rotation-playhead" style="left:'+(state.progress*100)+'%"></div>' : '';
   return '<div class="rotation-track'+(compact?' rotation-track-compact':'')+'">'+segs+playhead+'</div>';
@@ -2880,17 +2891,17 @@ function teacherEquipmentOverviewHtml(eq){
     if(!order.length){
       body = '<p class="hint">還沒排定順序。</p>';
     } else if(!state.active){
-      body = '<p class="hint">還沒開始計時。</p>' + timelineHtml(state, true);
+      body = '<p class="hint">還沒開始計時。</p>' + timelineHtml(state, true, true);
     } else if(state.done){
       body =
         '<p class="hint" style="color:var(--good);font-weight:700">本輪已全部使用完畢</p>' +
-        timelineHtml(state, true);
+        timelineHtml(state, true, true);
     } else {
       body =
         (state.paused ? equipmentPausedHintHtml(eq) : '') +
         '<p class="hint">使用：<strong>'+(current?(escapeHtml(current.seat)+'號 '+escapeHtml(current.name)):'—')+'</strong>　剩 '+fmtTime(state.remainingMs)+'　' +
         '<span class="next-person">下一位：'+(next?(escapeHtml(next.seat)+'號 '+escapeHtml(next.name)):'—')+'</span></p>' +
-        timelineHtml(state, true);
+        timelineHtml(state, true, true);
     }
     var waiverLog = g.waiverLog || [];
     var waiverHtml = waiverLog.length
@@ -2901,7 +2912,7 @@ function teacherEquipmentOverviewHtml(eq){
     return (
       '<div class="card teacher-group" style="margin-top:6px'+(current?';border-left:8px solid '+swatchColorFor(currentColorName):'')+'">' +
         '<h3 class="screen-title" style="font-size:0.95rem">'+escapeHtml(g.name)+'　組長：'+escapeHtml((leaderSeatFor(g))?(leaderSeatFor(g)+' 號'):'（尚未排定順序）')+slotNoteHtml(eq, g)+'</h3>' +
-        body +
+        '<button type="button" class="rotation-shuffle" data-shuffle-group="'+escapeAttr(g.name)+'">隨機分配</button>' + body +
         waiverHtml +
       '</div>'
     );
@@ -2912,6 +2923,7 @@ function teacherEquipmentOverviewHtml(eq){
  * 三種狀態分開顯示：還沒回報（灰）、學生已回報等確認（橘，附回報人）、已確認（綠）。
  * 勾選要確認的項目後按「確認」一次送出，雙方都動作過才算真正完成。
  */
+var returnConfirmDraft=Object.create(null);
 function teacherEquipmentReturnReportHtml(eq){
   if(!eq || !eq.groups || !eq.groups.length) return '';
   var items = eq.itemTypes || [];
@@ -2930,7 +2942,7 @@ function teacherEquipmentReturnReportHtml(eq){
       if(st.reported){
         pendingCount++;
         return '<label class="toggle-row equip-confirm-row equip-confirm-pending">' +
-          '<input type="checkbox" class="equip-confirm-cb" data-index="'+i+'"> ' +
+          '<input type="checkbox" class="equip-confirm-cb" data-index="'+i+'" data-report-at="'+(st.reportedAt||0)+'" data-draft="'+escapeAttr(returnDraftKey(g.name,i,st.reportedAt))+'" '+(returnConfirmDraft[returnDraftKey(g.name,i,st.reportedAt)]?'checked':'')+'> ' +
           escapeHtml(name)+'　已回報（'+escapeHtml(st.reportedBySeat)+'號 '+escapeHtml(st.reportedByName)+'）' +
         '</label>';
       }
@@ -3001,12 +3013,12 @@ var attBonusPending = 0;
  * 點名區幫同學加分（或撤回）：畫面先加，馬上看到累計；再送到伺服器記錄。
  * 連續快按時，伺服器回來的數字可能亂序，所以等所有請求都回來了才用伺服器的累計為準。
  */
-async function handleAttendanceBonus(seat, name, delta){
+async function handleAttendanceBonus(seat, name, delta, givenReason){
   var pass = teacherAuthPasscode();
   if(!pass){ alert('教師密語已失效，請重新登入教師專區。'); return; }
   if(!teacherView || !teacherView.config){ alert('資料還在載入，請稍後再按。'); return; }
   var options=((teacherView.config.attendanceReasons||defaultAttendanceReasonsClient())[delta>0?'plus':'minus']);
-  var reason=await chooseAttendanceReason(seat,name,delta,options);
+  var reason=givenReason||await chooseAttendanceReason(seat,name,delta,options);
   if(reason===null) return;
   var key = attKey(seat);
   var map = teacherView.config.attendanceBonus = teacherView.config.attendanceBonus || {};
@@ -3394,11 +3406,7 @@ function handleEquipResetReturned(){
 }
 /** 老師按「確認勾選的項目已收到」——只送這張卡片裡目前有勾的項目索引。 */
 function handleEquipConfirmReturned(groupName, cardEl){
-  var confirms = [];
-  cardEl.querySelectorAll('.equip-confirm-cb').forEach(function(cb){
-    confirms[parseInt(cb.getAttribute('data-index'),10)] = cb.checked;
-  });
-  handleEquipAction('equipmentConfirmReturned', { groupName: groupName, confirms: confirms });
+  var confirms=[],reportTimes=[];cardEl.querySelectorAll('.equip-confirm-cb:checked').forEach(function(cb){confirms[Number(cb.dataset.index)]=true;reportTimes[Number(cb.dataset.index)]=Number(cb.dataset.reportAt);});if(confirms.some(Boolean))handleEquipAction('equipmentConfirmReturned',{groupName:groupName,confirms:confirms,reportTimes:reportTimes});
 }
 /** 學生按「送出目前的勾選」——把 equipCheckboxDraft 裡這一組的暫存狀態送到伺服器，記下是誰送的。 */
 function handleEquipReportReturned(group){
@@ -3514,7 +3522,7 @@ function handleHeaderSortClick(table, key){
 }
 
 function criteriaForAssignmentClient(cfg,a){
-  return textMapLookup(cfg.assignmentCriteria,a)||cfg.criteria||[];
+  var extra=textMapLookup(cfg.assignmentCriteria,a)||cfg.criteria||[];return [{key:'overall',label:'給幾顆星'}].concat(extra.filter(function(c){return c.key!=='overall'&&c.label!=='給幾顆星';}));
 }
 function criteriaUnionClient(lists){
   var seen={},out=[];lists.forEach(function(list){(list||[]).forEach(function(c){if(!seen[c.key]){seen[c.key]=true;out.push(c);}});});return out;
@@ -3681,7 +3689,7 @@ function screenTeacher(){
         '<label class="field"><span>加分原因（每行一個選項）</span><textarea id="cfg_att_plus">'+escapeHtml((cfg.attendanceReasons||defaultAttendanceReasonsClient()).plus.join('\n'))+'</textarea></label>' +
         '<label class="field"><span>扣分原因（每行一個選項）</span><textarea id="cfg_att_minus">'+escapeHtml((cfg.attendanceReasons||defaultAttendanceReasonsClient()).minus.join('\n'))+'</textarea></label>' +
         '<p class="hint">作業成績＝老師雷達平均 × 80%＋學生互評平均 × 20%；各作業加總後另計加扣分。同一作業多件作品取平均，避免重複加總。</p>' +
-        '<label class="field"><span>新作業的教師雷達評分項目（每行一題）</span><textarea id="cfg_criteria">'+escapeHtml(cfg.criteria.map(function(c){ return c.label; }).join('\n'))+'</textarea></label>' +
+        '<label class="field"><span>新作業的預設評分項目（每行一題，給幾顆星固定保留）</span><textarea id="cfg_criteria">'+escapeHtml(cfg.criteria.map(function(c){ return c.label; }).join('\n'))+'</textarea></label>' +
         '<div id="assignmentCriteriaEditors">'+assignmentCriteriaEditorHtml(cfg,assignments)+'</div>' +
         '<p class="hint">每份作業的題目各自儲存，可新增、刪除或調整順序。修改預設不會改動既有作業；已收到的評分保留原題目與分數。</p>' +
         classScheduleEditorHtml(cfg) +
@@ -3786,7 +3794,7 @@ function screenTeacher(){
     },
     settings: function(){
       setTimeout(function(){ loadClassList(); }, 200);
-      return h2('教師設定') + configHtml + equipmentAdminHtml() + classManagerHtml() + dangerZoneHtml;
+      return h2('教師設定') + configHtml + '<section class="card"><h3>重新評分</h3><p class="hint">清空本班學生互評，舊紀錄先備份。保留作品及教師評分。</p><button type="button" class="btn" id="resetPeerReviews">清空本班互評</button></section>' + equipmentAdminHtml() + classManagerHtml() + dangerZoneHtml;
     }
   };
   // 不再另外放大標題：目前是哪一頁，選單上亮起來的分頁就已經看得出來，標題只是重複佔高度。
@@ -3799,6 +3807,7 @@ function screenHtml(role){
   if(role==='learning') return screenMyLearningGrades();
   if(role==='review') return screenReview();
   if(role==='gallery') return screenGallery();
+  if(role==='equipmentGroup')return '<h1 class="screen-title">分組器材使用</h1><div id="equipmentGroupSlot">'+equipmentGroupHtml()+'</div>';
   if(role==='equipment') return screenEquipment();
   if(role==='teacher') return screenTeacher();
   return screenHome();
@@ -3829,7 +3838,7 @@ function navHtml(role){
   // 外觀完全不變；學生的裝置沒登入過教師模式，這個標題就只是文字。
   var teacherCanReturn = !!teacherAuthPasscode();
   var brandHtml = '<div class="brand"'+(teacherCanReturn ? ' data-nav="teacher" role="button" style="cursor:pointer;-webkit-tap-highlight-color:transparent;user-select:none"' : '')+'><span class="brand-mark">&#9686;</span>'+escapeHtml(TITLE)+(classNameText() ? '<span class="brand-class">· '+escapeHtml(classNameText())+'</span>' : '')+'</div>';
-  return '<header class="topbar"><div class="topbar-top">'+brandHtml+identityBadgeHtml()+'</div><nav class="tabs">'+btn('home','首頁')+btn('submit','交作品')+btn('review','評分')+btn('gallery','作品牆')+btn('equipment','借器材')+btn('learning','我的成績')+'</nav><div id="equipMiniBarSlot">'+equipMiniBarHtml()+'</div></header>';
+  return '<header class="topbar"><div class="topbar-top">'+brandHtml+identityBadgeHtml()+'</div><nav class="tabs">'+btn('home','首頁')+btn('submit','交作品')+btn('review','評分')+btn('gallery','作品牆')+btn('equipment','借器材')+btn('equipmentGroup','分組器材使用')+btn('learning','我的成績')+'</nav><div id="equipMiniBarSlot">'+equipMiniBarHtml()+'</div></header>';
 }
 
 function render(){
@@ -4016,7 +4025,7 @@ function goTo(role){
     } else render();
   }
   else if(role==='gallery') loadGallery();
-  else if(role==='equipment') loadEquipment();
+  else if(role==='equipment'||role==='equipmentGroup') loadEquipment();
   else if(role==='teacher') loadTeacherView();
   else if(role==='connect') loadConnectScreen();
   else render();
@@ -4026,7 +4035,7 @@ function updateSubmitEnabled(form){
   if(!form) return;
   var btn = form.querySelector('#scoreSubmit');
   if(!btn || !reviewView || reviewView.done) return;
-  var complete = [1,2,3,4,5].indexOf(currentScores.overall)>=0;
+  var complete = reviewView.criteria.every(function(c){return [1,2,3,4,5].indexOf(currentScores[c.key])>=0;});
   btn.disabled = !complete;
 }
 
@@ -4140,7 +4149,7 @@ function handleSubmitWork(form){
 function handleSubmitScore(form){
   if(!reviewView || reviewView.done) return;
   var workId = form.getAttribute('data-work');
-  var complete = [1,2,3,4,5].indexOf(currentScores.overall)>=0;
+  var complete = reviewView.criteria.every(function(c){return [1,2,3,4,5].indexOf(currentScores[c.key])>=0;});
   if(!complete) return;
   var norm = identityNorm();
   var payload = {
@@ -4148,6 +4157,7 @@ function handleSubmitScore(form){
     workId: workId,
     reviewerNorm: norm,
     scores: JSON.parse(JSON.stringify(currentScores)),
+    peerReviewResetAt:reviewView.peerReviewResetAt||0,
     createdAt: Date.now(),
     assignment: reviewAssignment,
     extraTarget: getExtraTarget()
@@ -4156,7 +4166,7 @@ function handleSubmitScore(form){
   loading = true; render();
   apiGet('addReview', payload).then(function(res){
     loading = false;
-    if(!res||!res.ok){setToast('error',res&&res.error==='criteria_changed'?'老師已更新評分項目，請依新題目重新評分。':'評分未送出，請再試一次。');loadReviewView();return;}
+    if(!res||!res.ok){setToast('error',res&&res.error==='criteria_changed'?'老師已更新評分項目，請依新題目重新評分。':res&&res.error==='reviews_reset'?'老師已重置互評，請依新畫面重新評分。':res&&res.error==='work_returned'?'這件作品已退回，請改評下一件。':'評分未送出，請再試一次。');loadReviewView();return;}
     setToast('success', '評分已送出，謝謝！');
     // 伺服器在回應裡直接附上下一件要評的作品，不用再多打一次 getNextWork；
     // 沒附（例如舊版後端）才退回原本的做法。
@@ -4766,6 +4776,12 @@ function attachHandlers(){
     var sortAtt=e.target.closest('[data-att-sort]');if(sortAtt){attendanceSort=sortAtt.dataset.attSort;render();return;}
     if(e.target.closest('#equipSeekOpen')){openEquipmentSeek();return;}
     if(e.target.closest('#refreshMyLearningGrades')){loadMyLearningGrades();return;}
+    var fit=e.target.closest('[data-topic-fit]');if(fit){setTopicFit(fit.dataset.topicFit);return;}
+    var member=e.target.closest('[data-rotation-student]');if(member){openRotationStudent(member.dataset.rotationStudent,member.dataset.name);return;}
+    var shuffle=e.target.closest('[data-shuffle-group]');if(shuffle){if(confirm('重新分配這組的順序？'))handleEquipAction('equipmentShuffleGroup',{groupName:shuffle.dataset.shuffleGroup});return;}
+    var orderBtn=e.target.closest('[data-group-order]');if(orderBtn){changeGroupOrder(orderBtn.dataset.groupOrder,Number(orderBtn.dataset.index));return;}
+    var transfer=e.target.closest('[data-group-transfer]');if(transfer){openGroupTransfer(transfer.dataset.groupTransfer);return;}
+    if(e.target.closest('#resetPeerReviews')){resetPeerReviews();return;}
     var radarPoint=e.target.closest('[data-radar-score]');if(radarPoint){setTeacherRadarPoint(radarPoint.dataset.key,Number(radarPoint.dataset.radarScore));return;}
     if(e.target.closest('#saveTeacherRadar')){saveTeacherRadar();return;}
     var attBtn = e.target.closest('[data-att-bonus]');
@@ -4853,6 +4869,7 @@ function attachHandlers(){
     if(e.target.closest('#equipStartPauseToggle')){ handleEquipStartPauseToggle(); return; }
   };
   root.onchange = function(e){
+    if(e.target.matches('.equip-confirm-cb')){returnConfirmDraft[e.target.dataset.draft]=e.target.checked;return;}
     if(e.target.matches('.equip-att')){attendanceDraft[e.target.dataset.group+'::'+e.target.dataset.seat]=e.target.checked;return;}
     if(e.target.id==='f_file'){ handleFileChange(e.target); return; }
     if(e.target.id==='gallerySort'){ gallerySort = e.target.value; galleryVisibleCount = GALLERY_PAGE_SIZE; render(); return; }
@@ -4942,7 +4959,7 @@ function openEquipmentSeek(){
 var teacherRadarDrafts={},teacherRadarPending=false;
 function teacherRadarState(r,criteria){
   var key=sk('teacherRadar')+'::'+r.workCode,rec=teacherRadarDrafts[key];
-  if(!rec||!rec.dirty){rec={scores:Object.assign({},r.perCrit),dirty:false};teacherRadarDrafts[key]=rec;}
+  if(!rec||!rec.dirty){rec={scores:Object.assign({},r.perCrit),fit:r.topicFit||'',dirty:false};teacherRadarDrafts[key]=rec;}
   return rec;
 }
 function teacherRadarEditorHtml(r,criteria){
@@ -4950,7 +4967,7 @@ function teacherRadarEditorHtml(r,criteria){
   var rec=teacherRadarState(r,criteria),n=criteria.length,size=320,cx=160,cy=160,radius=100;
   function pt(i,v){var a=2*Math.PI*i/n-Math.PI/2;return [cx+radius*v/5*Math.cos(a),cy+radius*v/5*Math.sin(a)];}
   var svg='';
-  if(n>=3){
+  if(n>3){
     for(var v=1;v<=5;v++)svg+='<polygon fill="none" stroke="#687479" points="'+criteria.map(function(c,i){return pt(i,v).join(',');}).join(' ')+'"/>';
     svg+='<polygon fill="#85c5d544" stroke="#85c5d5" points="'+criteria.map(function(c,i){return pt(i,rec.scores[c.key]||0).join(',');}).join(' ')+'"/>';
     criteria.forEach(function(c,i){var end=pt(i,5),label=pt(i,6.1);svg+='<line x1="160" y1="160" x2="'+end[0]+'" y2="'+end[1]+'" stroke="#687479"/>';
@@ -4959,16 +4976,16 @@ function teacherRadarEditorHtml(r,criteria){
     });svg='<svg viewBox="-55 -10 430 340" width="100%" aria-label="教師雷達評分">'+svg+'</svg>';
   }
   var rows=criteria.map(function(c){return '<div class="radar-score-row"><span>'+escapeHtml(c.label)+'</span>'+[1,2,3,4,5].map(function(v){return '<button type="button" class="radar-score-btn '+(rec.scores[c.key]===v?'active':'')+'" data-key="'+escapeAttr(c.key)+'" data-radar-score="'+v+'" aria-label="'+escapeAttr(c.label+' '+v+'分')+'">'+v+'</button>';}).join('')+'</div>';}).join('');
-  var complete=criteria.every(function(c){return [1,2,3,4,5].indexOf(rec.scores[c.key])>=0;});
-  return '<div class="teacher-radar-editor"><strong>教師評分</strong><p class="hint">點各方向的 1～5 分；亦可用下方按鈕。</p>'+svg+'<details class="radar-score-list" '+(n<3?'open':'')+'><summary>逐項評分按鈕</summary>'+rows+'</details><button type="button" class="btn btn-primary" id="saveTeacherRadar" '+(!complete||teacherRadarPending?'disabled':'')+'>'+(teacherRadarPending?'儲存中…':rec.dirty?'儲存教師評分':'儲存評分')+'</button><span role="status" class="radar-save-status">'+(rec.dirty?'尚未儲存':r.teacherScoredAt?'已儲存':'尚未評分')+'</span></div>';
+  var complete=rec.fit&&(rec.fit==='no'||criteria.every(function(c){return [1,2,3,4,5].indexOf(rec.scores[c.key])>=0;}));
+  return '<div class="teacher-radar-editor"><strong>教師評分</strong>'+topicFitButtons(rec.fit)+(n>3?svg+'<details class="radar-score-list"><summary>逐項評分按鈕</summary>'+rows+'</details>':'<div class="radar-score-list">'+rows+'</div>')+'<button type="button" class="btn btn-primary" id="saveTeacherRadar" '+(!complete||teacherRadarPending?'disabled':'')+'>'+(teacherRadarPending?'儲存中…':rec.dirty?'儲存教師評分':'儲存評分')+'</button><span role="status" class="radar-save-status">'+(rec.dirty?'尚未儲存':r.teacherScoredAt?'已儲存':'尚未評分')+'</span></div>';
 }
 function setTeacherRadarPoint(key,value){var rows=sortedGalleryRows(),r=rows[((slideshowIndex%rows.length)+rows.length)%rows.length];if(!r||teacherRadarPending)return;var rec=teacherRadarState(r);rec.scores[key]=value;rec.dirty=true;slideshowPlaying=false;stopSlideTimer();renderSlideshowOnly();}
 function saveTeacherRadar(){
   var rows=sortedGalleryRows(),r=rows[((slideshowIndex%rows.length)+rows.length)%rows.length];if(!r||teacherRadarPending)return;
-  var rec=teacherRadarState(r),scores=Object.assign({},rec.scores);teacherRadarPending=true;renderSlideshowOnly();
-  apiGet('teacherSetRubricScore',{passcode:teacherAuthPasscode(),workCode:r.workCode,scores:scores}).then(function(res){
-    if(!res.ok)throw Error(res.error||'儲存失敗');rec.dirty=false;r.perCrit=res.scores;r.teacherOverall=res.teacherOverall;r.teacherScoredAt=Date.now();
-    var tr=teacherView.rows.find(function(w){return w.workCode===r.workCode;});if(tr){tr.perCrit=res.scores;tr.teacherOverall=res.teacherOverall;tr.teacherScoredAt=r.teacherScoredAt;}
+  var rec=teacherRadarState(r),scores=Object.assign({},rec.scores);if(rec.fit==='no'&&r.topicFit!=='no'&&!confirm('退回作品請學生重拍？作品評分不列入成績，繳交者此作業扣 0.1 分。'))return;teacherRadarPending=true;renderSlideshowOnly();
+  apiGet('teacherSetRubricScore',{passcode:teacherAuthPasscode(),workCode:r.workCode,scores:scores,topicFit:rec.fit}).then(function(res){
+    if(!res.ok)throw Error(res.error||'儲存失敗');rec.dirty=false;r.perCrit=res.scores;r.teacherOverall=res.teacherOverall;r.teacherScoredAt=Date.now();r.topicFit=res.topicFit;r.returned=res.returned;
+    var tr=teacherView.rows.find(function(w){return w.workCode===r.workCode;});if(tr){tr.perCrit=res.scores;tr.teacherOverall=res.teacherOverall;tr.teacherScoredAt=r.teacherScoredAt;tr.topicFit=r.topicFit;tr.returned=r.returned;}
   }).catch(function(e){alert('教師評分未儲存：'+e.message);}).then(function(){teacherRadarPending=false;renderSlideshowOnly();});
 }
 var myLearningGrades=null,myLearningGradesFor='',myLearningError='';
@@ -4978,14 +4995,75 @@ function screenMyLearningGrades(){
   if(!hasIdentity())return identitySectionHtml()+'<p class="hint">請先設定座號及姓名。</p>';
   var row=myLearningGradesFor===identityNorm()?myLearningGrades:null;
   if(!row)return '<h1 class="screen-title">我的成績</h1><p>'+escapeHtml(myLearningError||'載入中…')+'</p><button class="btn" id="refreshMyLearningGrades">重新整理</button>';
-  return '<h1 class="screen-title">我的成績</h1><div class="card"><strong>目前累計 '+gradeNum(row.total)+' 分</strong><p>作業 '+gradeNum(row.assignmentTotal)+' ／ '+row.max+' 分 · 點名 '+gradeNum(row.attendance)+' · 榮譽 '+gradeNum(row.awards)+' · 作品加扣 '+gradeNum(row.workAdjustment)+'</p><p class="grade-warning">缺交／待補交 '+row.missing+' 份 · 待評 '+row.pending+' 份</p></div>'+learningFormulaHtml()+'<div class="table-wrap"><table class="grade-table"><thead><tr><th>作業</th><th>狀態</th><th>得分／5</th></tr></thead><tbody>'+row.items.map(function(i){return '<tr><td>'+escapeHtml(i.assignment)+'</td><td>'+escapeHtml(i.status)+'</td><td>'+gradeNum(i.score)+'</td></tr>';}).join('')+'</tbody></table></div><button class="btn" id="refreshMyLearningGrades">更新成績</button>';
+  return '<h1 class="screen-title">我的成績</h1><div class="card"><strong>目前累計 '+gradeNum(row.total)+' 分</strong><p>作業 '+gradeNum(row.assignmentTotal)+' ／ '+row.max+' 分 · 點名 '+gradeNum(row.attendance)+' · 榮譽 '+gradeNum(row.awards)+' · 作品加扣 '+gradeNum(row.workAdjustment)+'</p><p class="grade-warning">缺交／待補交 '+row.missing+' 份 · 待評 '+row.pending+' 份</p></div>'+learningFormulaHtml()+'<div class="table-wrap"><table class="grade-table"><thead><tr><th>作業</th><th>狀態</th><th>得分／5</th></tr></thead><tbody>'+row.items.map(function(i){return '<tr><td>'+escapeHtml(i.assignment)+'</td><td>'+escapeHtml(i.status)+(i.topicPenalty?'（題旨扣 '+gradeNum(i.topicPenalty)+'）':'')+'</td><td>'+gradeNum(i.score)+'</td></tr>';}).join('')+'</tbody></table></div><button class="btn" id="refreshMyLearningGrades">更新成績</button>';
 }
 function loadMyLearningGrades(){var norm=identityNorm();myLearningError='';if(!hasIdentity()){render();return;}render();apiGet('myLearningGrades',{studentNorm:norm}).then(function(res){if(identityNorm()!==norm)return;if(!res.ok)throw Error(res.error==='identity_not_found'?'找不到符合的座號姓名，請確認身分。':'無法取得成績');myLearningGrades=res.row;myLearningGradesFor=norm;render();}).catch(function(e){myLearningError=e.message;myLearningGrades=null;render();});}
 function learningGradesTableHtml(data){
   if(!data)return '<p class="hint">成績資料尚未載入，請重新整理教師資料。</p>';
-  return '<h2 class="screen-title">全班成績總表</h2><button type="button" class="btn" id="refreshData">更新成績總表</button>'+learningFormulaHtml()+'<div class="table-wrap"><table class="grade-table"><thead><tr><th>座號</th><th>姓名</th>'+data.assignments.map(function(a){return '<th>'+escapeHtml(a)+'</th>';}).join('')+'<th>作業合計</th><th>點名加扣</th><th>榮譽</th><th>作品加扣</th><th>目前總分</th><th>預警</th></tr></thead><tbody>'+data.rows.map(function(r){return '<tr><td>'+escapeHtml(r.seat)+'</td><td>'+escapeHtml(r.name)+'</td>'+r.items.map(function(i){return '<td>'+gradeNum(i.score)+'<small>'+escapeHtml(i.status)+'</small></td>';}).join('')+'<td>'+gradeNum(r.assignmentTotal)+'</td><td>'+gradeNum(r.attendance)+'</td><td>'+gradeNum(r.awards)+'</td><td>'+gradeNum(r.workAdjustment)+'</td><td><strong>'+gradeNum(r.total)+'</strong></td><td>缺交 '+r.missing+'／待評 '+r.pending+'</td></tr>';}).join('')+'</tbody></table></div>';
+  return '<h2 class="screen-title">全班成績總表</h2><button type="button" class="btn" id="refreshData">更新成績總表</button>'+learningFormulaHtml()+'<div class="table-wrap"><table class="grade-table"><thead><tr><th>座號</th><th>姓名</th>'+data.assignments.map(function(a){return '<th>'+escapeHtml(a)+'</th>';}).join('')+'<th>作業合計</th><th>點名加扣</th><th>榮譽</th><th>作品加扣</th><th>目前總分</th><th>預警</th></tr></thead><tbody>'+data.rows.map(function(r){return '<tr><td>'+escapeHtml(r.seat)+'</td><td>'+escapeHtml(r.name)+'</td>'+r.items.map(function(i){return '<td>'+gradeNum(i.score)+'<small>'+escapeHtml(i.status)+(i.topicPenalty?' · 題旨扣 '+gradeNum(i.topicPenalty):'')+'</small></td>';}).join('')+'<td>'+gradeNum(r.assignmentTotal)+'</td><td>'+gradeNum(r.attendance)+'</td><td>'+gradeNum(r.awards)+'</td><td>'+gradeNum(r.workAdjustment)+'</td><td><strong>'+gradeNum(r.total)+'</strong></td><td>缺交 '+r.missing+'／待評 '+r.pending+'</td></tr>';}).join('')+'</tbody></table></div>';
 }
 document.addEventListener('keydown',function(e){var p=e.target.closest&&e.target.closest('[data-radar-score]');if(p&&(e.key==='Enter'||e.key===' ')){e.preventDefault();setTeacherRadarPoint(p.dataset.key,Number(p.dataset.radarScore));}});
+
+
+function returnDraftKey(g,i,at){return JSON.stringify([g,i,at||0]);}
+function topicFitButtons(value){return '<div class="topic-fit"><strong>符合作業題旨</strong><div class="cta-row">'+[['no','不符合'],['barely','勉強符合'],['yes','非常符合']].map(function(x){return '<button type="button" class="navbtn '+(value===x[0]?'active':'')+'" data-topic-fit="'+x[0]+'" aria-pressed="'+(value===x[0])+'">'+x[1]+'</button>';}).join('')+'</div></div>';}
+function setTopicFit(v){var rows=sortedGalleryRows(),r=rows[((slideshowIndex%rows.length)+rows.length)%rows.length];if(!r||teacherRadarPending)return;var rec=teacherRadarState(r);rec.fit=v;rec.dirty=true;slideshowPlaying=false;stopSlideTimer();renderSlideshowOnly();}
+function resetPeerReviews(){
+  var value=prompt('這會清空本班學生互評，請全班重新評分。作品及教師評分保留，舊互評先備份。請輸入「重新評分」確認。');
+  if(value!=='重新評分')return;
+  apiGet('teacherResetPeerReviews',{passcode:teacherAuthPasscode(),confirm:value}).then(function(r){if(!r.ok)throw Error(r.error);alert('已清空 '+r.removed+' 筆學生互評。');loadTeacherView();}).catch(function(e){alert('無法重置互評：'+e.message);});
+}
+function openRotationStudent(seat,name){
+  var d=appDialog(seat+'號 '+name,'<div class="rotation-progress" role="status">載入繳交與評分進度…</div><form><label class="field"><span>加分或扣分</span><select name="delta"><option value="1">加 0.5 分</option><option value="-1">扣 0.5 分</option></select></label><label class="field"><span>原因</span><select name="reason" required></select></label><label class="field" hidden><span>自訂原因</span><input name="custom" maxlength="60"></label><div class="cta-row"><button type="button" class="btn" data-close>關閉</button><button type="submit" class="btn btn-primary">確認加扣分</button></div></form>');
+  var f=d.querySelector('form'),delta=f.elements.delta,reason=f.elements.reason,custom=f.elements.custom;
+  function toggle(){custom.closest('label').hidden=reason.value!=='custom';custom.required=reason.value==='custom';}
+  function reasons(){var list=delta.value==='1'?['上課回答問題']:['沒有把夾子全程夾上','夾具使用方式不符合規定','上課非課程需求使用手機'];reason.innerHTML='<option value="">請選擇</option>'+list.map(function(v){return '<option>'+escapeHtml(v)+'</option>';}).join('')+'<option value="custom">自訂原因</option>';toggle();}
+  delta.onchange=reasons;reason.onchange=toggle;reasons();d.querySelector('[data-close]').onclick=function(){d.close();};
+  f.onsubmit=function(e){e.preventDefault();var why=(reason.value==='custom'?custom.value:reason.value).trim();if(!why)return;d.close();handleAttendanceBonus(seat,name,Number(delta.value),why);};
+  var box=d.querySelector('.rotation-progress');apiGet('teacherStudentProgress',{passcode:teacherAuthPasscode(),seat:seat}).then(function(r){if(!r.ok)throw Error(r.error);box.innerHTML='<strong>已交 '+r.submitted+' 件 · 已評 '+r.reviewed+' 次 · 收到 '+r.received+' 筆評分</strong><ul>'+r.assignments.map(function(a){return '<li>'+escapeHtml(a.name)+'：交 '+a.submitted+'、評 '+a.reviewed+'、收到 '+a.received+(a.returned?'、退回 '+a.returned:'')+'</li>';}).join('')+'</ul>';}).catch(function(){box.textContent='暫時無法載入作業與評分進度。';});
+}
+var groupOrderDraft=null,groupChangePending=false;
+function groupDay(){var p={};new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).forEach(function(x){p[x.type]=x.value;});return p.year+'-'+p.month+'-'+p.day;}
+function equipmentGroupOrder(g){var seen=Object.create(null),by=Object.create(null);g.members.forEach(function(m){by[normSeat(m.seat)]=m;});return (g.order||[]).concat(g.members).filter(function(m){var k=normSeat(m.seat);if(seen[k]||!by[k])return false;seen[k]=true;return true;}).map(function(m){return by[normSeat(m.seat)];});}
+function equipmentGroupHtml(){
+  if(!hasIdentity())return identitySectionHtml()+'<p class="hint">請先登入。</p>';
+  if(!equipmentData)return '<p class="hint">載入中…</p>';
+  var g=findMyGroup(equipmentData);if(!g||g.sim)return '<p class="hint">目前沒有分組。</p>';
+  var day=groupDay(),locked=g.orderConfirmedDay===day,edited=g.orderEditedDay===day,running=equipmentData.startedAt&&!equipmentData.endedAt&&equipmentElapsedMs(equipmentData,Date.now())<equipmentTotalMinutes(equipmentData)*60000;
+  if(groupOrderDraft&&(locked||edited||running))groupOrderDraft=null;
+  var order=groupOrderDraft||equipmentGroupOrder(g),canEdit=!locked&&!edited&&!running,canConfirm=!locked&&!running&&(g.order||[]).length;
+  var present=presentOrderFor(g),state=equipGroupState(equipmentData,g);
+  return '<section class="card"><h2>'+escapeHtml(g.name)+' 組</h2><p class="hint">'+(locked?'今天的順序已確認。':running?'計時中，順序不能更改。':edited?'今天已更改一次，可以確認順序。':'每天可更改一次；確認後當天不能再改。')+'</p><ol class="equipment-group-order">'+order.map(function(m,i){
+    var seat=normSeat(m.seat),seg=state.segments&&state.segments.find(function(x){return normSeat(x.seat)===seat;});
+    var canTransfer=present.some(function(x){return normSeat(x.seat)===seat;})&&!equipmentData.endedAt&&!state.done&&(!seg||(!seg.waived&&seg.start+seg.duration>equipmentElapsedMs(equipmentData,Date.now())));
+    return '<li><span>'+escapeHtml(m.seat)+'號 '+escapeHtml(m.name)+'</span>'+(canEdit?'<button type="button" data-group-order="up" data-index="'+i+'" aria-label="上移" '+(!i?'disabled':'')+'>↑</button><button type="button" data-group-order="down" data-index="'+i+'" aria-label="下移" '+(i===order.length-1?'disabled':'')+'>↓</button>':'')+(canTransfer?'<button type="button" data-group-transfer="'+escapeAttr(m.seat)+'">轉讓時間</button>':'')+'</li>';}).join('')+'</ol><div class="cta-row">'+(canEdit&&groupOrderDraft?'<button type="button" class="btn btn-primary" data-group-order="save">儲存順序</button><button type="button" class="btn" data-group-order="cancel">取消調整</button>':'')+(canConfirm&&!groupOrderDraft?'<button type="button" class="btn btn-primary" data-group-order="confirm">確認今日順序</button>':'')+'</div></section><section class="card"><h3>操作紀錄</h3>'+((g.orderLog||[]).slice().reverse().map(function(x){return '<p class="hint">'+escapeHtml(new Date(x.at).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'}))+'　'+escapeHtml(x.actor)+'：'+escapeHtml(x.action)+(x.detail?'（'+escapeHtml(x.detail)+'）':'')+'</p>';}).join('')||'<p class="hint">尚無紀錄。</p>')+'</section>';
+}
+function changeGroupOrder(action,i){
+  var g=findMyGroup(equipmentData);if(!g||groupChangePending)return;
+  if(action==='cancel'){groupOrderDraft=null;render();return;}
+  if(action==='save'||action==='confirm'){if(!confirm(action==='save'?'儲存後今天不能再更改順序。確定？':'確認後，今天連老師也不能重新分配。確定？'))return;submitGroupChange(g,{kind:action==='save'?'order':'confirm',order:groupOrderDraft&&groupOrderDraft.map(function(m){return m.seat;})});return;}
+  var order=groupOrderDraft||equipmentGroupOrder(g),j=i+(action==='up'?-1:1);if(i<0||j<0||i>=order.length||j>=order.length)return;
+  var tmp=order[i];order[i]=order[j];order[j]=tmp;groupOrderDraft=order;render();
+}
+function submitGroupChange(g,p){
+  if(groupChangePending)return;groupChangePending=true;
+  apiGet('equipmentGroupChange',Object.assign({studentNorm:identityNorm(),groupName:g.name},p)).then(function(r){if(!r.ok)throw Error(({order_locked:'今日順序已確認',order_edit_used:'今日已更改過順序',round_running:'計時中不能更改順序',invalid_transfer:'這兩位已沒有可轉讓或接收的時段',round_finished:'本輪已結束'})[r.error]||r.error);equipmentData=r.equipment;groupOrderDraft=null;render();}).catch(function(e){alert('操作未完成：'+e.message);}).finally(function(){groupChangePending=false;});
+}
+function openGroupTransfer(seat){
+  var g=findMyGroup(equipmentData);if(!g||groupChangePending)return;
+  var order=presentOrderFor(g),from=order.find(function(m){return normSeat(m.seat)===normSeat(seat);});if(!from)return;
+  var state=equipGroupState(equipmentData,g),elapsed=equipmentElapsedMs(equipmentData,Date.now());
+  var list=order.filter(function(m){if(normSeat(m.seat)===normSeat(seat))return false;var x=state.segments&&state.segments.find(function(z){return normSeat(z.seat)===normSeat(m.seat);});return !x||!x.waived&&x.start+x.duration>elapsed;});if(!list.length){alert('沒有其他可以接收時間的組員。');return;}
+  var d=appDialog(from.seat+'號 '+from.name+'：放棄並轉讓時間','<form><p class="hint">已使用的時間保留，剩餘時間交給選定的同學。</p><label class="field"><span>接收組員</span><select required><option value="">請選擇</option>'+list.map(function(m){return '<option value="'+escapeAttr(m.seat)+'">'+escapeHtml(m.seat+'號 '+m.name)+'</option>';}).join('')+'</select></label><div class="cta-row"><button type="button" class="btn" data-close>取消</button><button class="btn btn-primary" type="submit">確認轉讓</button></div></form>');
+  d.querySelector('[data-close]').onclick=function(){d.close();};d.querySelector('form').onsubmit=function(e){e.preventDefault();var to=d.querySelector('select').value;if(!to)return;d.close();submitGroupChange(g,{kind:'transfer',fromSeat:seat,toSeat:to});};
+}
+function applyEquipmentTransfer_(segments,target,toSeat,time){
+  var donor=segments[target],recipient=segments.find(function(x){return normSeat(x.seat)===normSeat(toSeat);});
+  if(!recipient||recipient===donor||recipient.waived||recipient.start+recipient.duration<=time)return;
+  var used=Math.max(0,time-donor.start),left=donor.duration-used;if(left<=0)return;
+  donor.duration=used;donor.waived=true;recipient.duration+=left;
+  var cursor=0;segments.forEach(function(x){x.start=cursor;cursor+=x.duration;});
+}
 
 init();
 })();

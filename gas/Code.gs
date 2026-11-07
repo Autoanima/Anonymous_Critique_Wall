@@ -199,14 +199,7 @@ function equipmentElapsedMs(eq,now){
 function defaultConfig() {
   return {
     className: '',          // 班級名稱：顯示在網頁標題旁，好幾個班共用同一個網頁時方便辨認
-    criteria: [
-      { key: 'appeal', label: '有沒有吸引力？' },
-      { key: 'likeness', label: '一眼知道是肖像嗎？' },
-      { key: 'composition', label: '構圖舒服嗎？' },
-      { key: 'color', label: '色彩有一致性嗎？' },
-      { key: 'originality', label: '有沒有自己的特色？' },
-      { key: 'completion', label: '整體設計完成度' }
-    ],
+    criteria: [{key:'overall',label:'給幾顆星'}],
     reviewsPerStudent: 5,
     teacherPasscode: '0928',
     namesRevealedByAssignment: {}, // { 作業名稱: true/false }，每份作業分開設定要不要開放姓名
@@ -417,7 +410,8 @@ function handleEquipmentSetGroups(payload) {
       name: g.name, members: members, order: order, leader: old ? (old.leader || '') : '',
       equipmentStatus: old ? old.equipmentStatus : [],
       waivedSeats: old ? (old.waivedSeats || []) : [],
-      waiverLog: old ? (old.waiverLog || []) : []
+      waiverLog: old ? (old.waiverLog || []) : [],
+      orderLog:old?(old.orderLog||[]):[], orderEditedDay:old?(old.orderEditedDay||''):'', orderConfirmedDay:old?(old.orderConfirmedDay||''):''
     };
   });
   eq.groups = newGroups;
@@ -445,6 +439,7 @@ function handleEquipmentSetAttendance(payload) {
   });
   if (!eq.startedAt) {
     eq.groups.forEach(function (g) {
+      if(g.orderConfirmedDay===equipmentDay_()||g.orderEditedDay===equipmentDay_()||g.order.length)return;
       var all = g.members.slice();
       for (var i = all.length - 1; i > 0; i--) {
         var j = Math.floor(Math.random() * (i + 1));
@@ -472,6 +467,7 @@ function handleEquipmentSetAttendance(payload) {
 function handleEquipmentBuildOrder(payload) {
   if (!checkPasscode(payload)) return { ok: false, error: 'unauthorized' };
   var eq = readEquipment();
+  if(eq.groups.some(function(g){return g.orderConfirmedDay===equipmentDay_();}))return {ok:false,error:'order_locked'};
   eq.groups.forEach(function (g) {
     var all = g.members.slice();
     for (var i = all.length - 1; i > 0; i--) {
@@ -637,7 +633,7 @@ function handleEquipmentConfirmReturned(payload) {
   if (!g) return { ok: false, error: 'not_found' };
   var confirms = payload.confirms || [];
   g.equipmentStatus.forEach(function (st, i) {
-    if (st.reported && confirms[i]) st.confirmed = true;
+    if (st.reported && confirms[i] && (!payload.reportTimes || Number(payload.reportTimes[i])===Number(st.reportedAt||0))) st.confirmed = true;
   });
   writeEquipment(eq);
   return { ok: true, equipment: eq };
@@ -659,9 +655,10 @@ function handleEquipmentStart(payload) {
   if(!checkPasscode(payload)) return {ok:false,error:'unauthorized'};
   var eq=readEquipment();upgradeEquipmentTimer(eq);
   if(!eq.groups.some(function(g){return presentOrderForServer(g).length>0;})) return {ok:false,error:'no_order'};
+  var restarting=!!eq.startedAt;
   eq.startedAt=Date.now();eq.resumedAt=eq.startedAt;eq.pausedAt=null;eq.endedAt=null;eq.elapsedMs=0;eq.pausedTotalMs=0;
   eq.classSchedule=readConfig().classSchedule||defaultClassSchedule();
-  eq.groups.forEach(function(g){g.waivedSeats=[];g.waiverLog=[];});
+  if(restarting)eq.groups.forEach(function(g){g.waivedSeats=[];g.waiverLog=[];});
   writeEquipment(eq);return {ok:true,equipment:eq};
 }
 
@@ -692,6 +689,8 @@ function readConfigUncached() {
       if (parsed.revealMinReviews == null) parsed.revealMinReviews = 5;
       if (parsed.assignmentDescriptions == null) parsed.assignmentDescriptions = {};
       if (!parsed.assignmentCriteria) parsed.assignmentCriteria = {};
+      if(legacyDefaultCriteria_(parsed.criteria)){parsed.legacyDefaultCriteria=parsed.criteria;parsed.criteria=defaultConfig().criteria;}
+      Object.keys(parsed.assignmentCriteria).forEach(function(a){if(legacyDefaultCriteria_(parsed.assignmentCriteria[a])){parsed.criteriaArchive=parsed.criteriaArchive||{};parsed.criteriaArchive[a]=uniqueCriteria([parsed.criteriaArchive[a],parsed.assignmentCriteria[a]]);parsed.assignmentCriteria[a]=defaultConfig().criteria;}});
       if (!parsed.criteriaArchive) parsed.criteriaArchive = {};
       if (!validClassSchedule(parsed.classSchedule)) parsed.classSchedule = defaultClassSchedule();
       return parsed;
@@ -785,7 +784,7 @@ function canonNorm(n) {
 // 登入成功後發一個 token（座號 + 到期日 + 密碼設定時間，用同一把金鑰簽章），之後學生端動作都要帶，
 // 老師重設密碼 = 刪掉那一列，舊 token 立刻全部失效。
 var AUTH_ACTIONS = {
-  myLearningGrades:'studentNorm',
+  myLearningGrades:'studentNorm', equipmentGroupChange:'studentNorm',
   getMySubmissions: 'studentNorm', addSubmission: 'studentNorm', deleteSubmission: 'studentNorm', downloadBundle: 'studentNorm',
   getNextWork: 'reviewerNorm', getMyReviewProgress: 'reviewerNorm', addReview: 'reviewerNorm'
 };
@@ -976,7 +975,8 @@ function pickNext(submissions, reviews, norm, step) {
 function criteriaForAssignment(cfg,assignment){
   var map=cfg.assignmentCriteria||{},wanted=normAssignment(assignment);
   var key=Object.keys(map).filter(function(k){return normAssignment(k)===wanted;})[0];
-  return key!==undefined && Array.isArray(map[key]) && map[key].length ? map[key] : cfg.criteria;
+  var extra=key!==undefined&&Array.isArray(map[key])?map[key]:cfg.criteria||[];
+  return [{key:'overall',label:'給幾顆星'}].concat(extra.filter(function(c){return c.key!=='overall'&&c.label!=='給幾顆星';}));
 }
 function uniqueCriteria(lists){
   var seen={},out=[];
@@ -985,7 +985,7 @@ function uniqueCriteria(lists){
 }
 function criteriaForWork(cfg,work,reviews){
   var current=criteriaForAssignment(cfg,work.assignment);
-  var old=(cfg.criteriaArchive||{})[String(work.assignment)]||cfg.criteria;
+  var old=(cfg.criteriaArchive||{})[String(work.assignment)]||cfg.legacyDefaultCriteria||cfg.criteria;
   var relevant=old.filter(function(c){return reviews.some(function(r){return r.workId===work.id && typeof r.scores[c.key]==='number';});});
   return uniqueCriteria([current,relevant]);
 }
@@ -1006,7 +1006,6 @@ function statsFor(criteria, reviews, workId) {
   var overallSum = 0, overallN = 0;
   subReviews.forEach(function (r) {
     var vals = criteria.map(function (c) { return r.scores[c.key]; }).filter(function (v) { return typeof v === 'number'; });
-    if(typeof r.scores.overall==='number') vals=[r.scores.overall];
     if (vals.length) { overallSum += vals.reduce(function (a, b) { return a + b; }, 0) / vals.length; overallN++; }
   });
   return { count: subReviews.length, perCrit: perCrit, overall: overallN ? overallSum / overallN : null };
@@ -1393,7 +1392,7 @@ function handleGetNextWork(payload) {
     if (nextWork) upcoming = { id: nextWork.id, driveLink: nextWork.driveLink };
   }
   return {
-    done: false, myDone: myDone, required: required, criteria: [{key:'overall',label:'整體評分'}],
+    done: false, myDone: myDone, required: required, peerReviewResetAt:cfg.peerReviewResetAt||0, criteria: criteriaForAssignment(cfg,work.assignment),
     work: { id: work.id, workCode: work.workCode, title: work.title, driveLink: work.driveLink },
     upcoming: upcoming
   };
@@ -1424,7 +1423,12 @@ function handleAddReview(payload) {
   if(typeof value!=='number'||!isFinite(value)||value<1||value>5||Math.floor(value)!==value) return {ok:false,error:'invalid_score'};
   if(!payload.reviewerNorm||payload.reviewerNorm===work.studentNorm) return {ok:false,error:'invalid_reviewer'};
   payload.id=work.id+'__'+payload.reviewerNorm;
-  payload.scores={overall:value};payload.createdAt=Date.now();
+  var cfg=readConfig();
+  if((cfg.peerReviewResetAt||0)!==(Number(payload.peerReviewResetAt)||0))return {ok:false,error:'reviews_reset'};
+  if(returnedInfo(cfg,work.workCode)) return {ok:false,error:'work_returned'};
+  var clean={},criteria=criteriaForAssignment(cfg,work.assignment);
+  if(!criteria.every(function(c){var v=payload.scores[c.key];if(!Number.isInteger(v)||v<1||v>5)return false;clean[c.key]=v;return true;}))return {ok:false,error:'criteria_changed'};
+  payload.scores=clean;payload.createdAt=Date.now();
   upsertReview(payload);return {ok:true};
 }
 /** 老師加分只認 0~3 的整數，其他一律當 0。 */
@@ -1491,8 +1495,9 @@ function buildRows(cfg, submissions, reviews) {
     var overall = (st.overall != null && bonus > 0) ? Math.min(5, st.overall + bonus) : st.overall;
     // 退回的作品：總平均再扣 0.1（最低 0 分），退回原因和時間另外記在「退回紀錄」分頁。
     var returned = returnedInfo(cfg, s.workCode);
-    if (overall != null && returned) overall = Math.max(0, Math.round((overall - RETURN_PENALTY) * 1e6) / 1e6);
-    return { workCode: s.workCode, studentName: s.studentName, studentSeat: s.studentSeat, title: s.title, assignment: s.assignment, driveLink: s.driveLink, deviceId: s.deviceId || '', criteria: workCriteria, perCrit: teacherPerCrit, teacherOverall: criteriaForAssignment(cfg,s.assignment).every(function(c){return typeof teacherScores[c.key]==='number';})?reviewMean(criteriaForAssignment(cfg,s.assignment),teacherScores):null, teacherScoredAt:teacherRec.at||null, overall: overall, baseOverall: st.overall, bonus: bonus, bonusNote: bonus > 0 ? ((cfg.bonusNotes || {})[String(s.workCode)] || null) : null, returned: returned, award: awardOf(cfg, s.workCode), awardKind: awardKindOf(cfg, s.workCode), count: st.count };
+    if (returned && (cfg.topicFitByWork||{})[String(s.workCode)]==='no') overall=null;
+    else if (overall != null && returned) overall = Math.max(0, Math.round((overall - RETURN_PENALTY) * 1e6) / 1e6);
+    return { workCode: s.workCode, studentName: s.studentName, studentSeat: s.studentSeat, title: s.title, assignment: s.assignment, driveLink: s.driveLink, deviceId: s.deviceId || '', criteria: workCriteria, perCrit: teacherPerCrit, teacherOverall: criteriaForAssignment(cfg,s.assignment).every(function(c){return typeof teacherScores[c.key]==='number';})?reviewMean(criteriaForAssignment(cfg,s.assignment),teacherScores):null, teacherScoredAt:teacherRec.at||null, topicFit:(cfg.topicFitByWork||{})[String(s.workCode)]||'', overall: overall, baseOverall: st.overall, bonus: bonus, bonusNote: bonus > 0 ? ((cfg.bonusNotes || {})[String(s.workCode)] || null) : null, returned: returned, award: awardOf(cfg, s.workCode), awardKind: awardKindOf(cfg, s.workCode), count: st.count };
   });
   rows.sort(function (a, b) {
     var av = a.overall == null ? -1 : a.overall, bv = b.overall == null ? -1 : b.overall;
@@ -1946,7 +1951,7 @@ function workReviewRows(cfg, revs, nameByNorm, seatByNorm, flagged, code, criter
     var norm = r.reviewerNorm;
     var i = norm.indexOf('::');
     var vals = (criteria || cfg.criteria || []).map(function (c) { return typeof r.scores[c.key] === 'number' ? r.scores[c.key] : null; });
-    vals=[typeof r.scores.overall==='number'?r.scores.overall:null].concat(vals);
+    if(!(criteria||[]).some(function(c){return c.key==='overall';})) vals=[typeof r.scores.overall==='number'?r.scores.overall:null].concat(vals);
     var nums = vals.filter(function (v) { return v != null; });
     var at = r.createdAt instanceof Date ? r.createdAt.getTime() : (Number(r.createdAt) || null);
     return {
@@ -1981,7 +1986,7 @@ function handleTeacherWorkReviews(payload) {
   subs.forEach(function (s) { nameByNorm[s.studentNorm] = s.studentName; seatByNorm[s.studentNorm] = s.studentSeat; });
   var revs = dropTestReviews(readReviews()).filter(function (r) { return r.workId === work.id; });
   var criteria=criteriaForWork(cfg,work,revs);
-  return { ok: true, workCode: code, criteria: ['整體評分'].concat(criteria.map(function(c){return c.label;})), reviews: workReviewRows(cfg, revs, nameByNorm, seatByNorm, cfg.flaggedReviewers || {}, code, criteria) };
+  return { ok: true, workCode: code, criteria: criteria.map(function(c){return c.label;}), reviews: workReviewRows(cfg, revs, nameByNorm, seatByNorm, cfg.flaggedReviewers || {}, code, criteria) };
 }
 
 /**
@@ -2000,7 +2005,7 @@ function handleTeacherAllReviews(payload) {
   var works = {},criteriaByWork={};
   subs.forEach(function(s){
     var revs=byWork[s.id]||[],criteria=criteriaForWork(cfg,s,revs),code=String(s.workCode);
-    criteriaByWork[code]=['整體評分'].concat(criteria.map(function(c){return c.label;}));
+    criteriaByWork[code]=criteria.map(function(c){return c.label;});
     works[code]=workReviewRows(cfg,revs,nameByNorm,seatByNorm,flagged,code,criteria);
   });
   return {ok:true,criteriaByWork:criteriaByWork,works:works};
@@ -2013,7 +2018,7 @@ function handleTeacherAllReviews(payload) {
 var OUTLIER_DEFAULT_GAP = 1.5;
 
 function reviewMean(criteria, scores) {
-  if(scores&&typeof scores.overall==='number') return scores.overall;
+  if(scores&&typeof scores.overall==='number'&&!(criteria||[]).some(function(c){return c.key==='overall';})) return scores.overall;
   var vals = (criteria || []).map(function (c) { return scores ? scores[c.key] : null; }).filter(function (v) { return typeof v === 'number'; });
   return vals.length ? vals.reduce(function (a, b) { return a + b; }, 0) / vals.length : null;
 }
@@ -2432,10 +2437,12 @@ function handleTeacherReturnWork(payload) {
   var at = Date.now();
   if (undo) {
     if (!map[code]) return { ok: true, workCode: code, returned: null };
+    if(map[code].topicFit)return {ok:false,error:'change_topic_fit'};
     if (!reason) return { ok: false, error: 'reason_required' }; // 撤銷退回（把扣的分還回去）也要寫原因
     delete map[code];
   } else {
     if (!reason) return { ok: false, error: 'reason_required' };
+    if(map[code]&&map[code].topicFit)return {ok:false,error:'change_topic_fit'};
     map[code] = { reason: reason, at: at };
   }
   cfg.returnedByWork = map;
@@ -2469,6 +2476,7 @@ function handleTeacherUpdateConfig(payload) {
     assignmentCriteria: byAssignment, criteriaArchive: archive, classSchedule: schedule,
     attendanceReasons: payload.attendanceReasons===undefined ? (previous.attendanceReasons||defaultAttendanceReasons()) : payload.attendanceReasons,
     teacherScoresByWork:previous.teacherScoresByWork||{},
+    topicFitByWork:previous.topicFitByWork||{}, peerReviewResetAt:previous.peerReviewResetAt||0, legacyDefaultCriteria:previous.legacyDefaultCriteria||null,
     gradeSource: ['teacher','peer','mixed'].indexOf(payload.gradeSource)>=0?payload.gradeSource:(previous.gradeSource||'mixed'),
     reviewsPerStudent: payload.reviewsPerStudent,
     teacherPasscode: payload.teacherPasscode,
@@ -2546,6 +2554,10 @@ function dispatch(action, payload) {
     case 'teacherWorkReviews': return handleTeacherWorkReviews(payload);
     case 'teacherAllReviews': return handleTeacherAllReviews(payload);
     case 'downloadBundle': return handleDownloadBundle(payload);
+    case 'equipmentGroupChange': return equipmentGroupChange_(payload);
+    case 'equipmentShuffleGroup': return equipmentShuffleGroup_(payload);
+    case 'teacherStudentProgress': return teacherStudentProgress_(payload);
+    case 'teacherResetPeerReviews': return teacherResetPeerReviews_(payload);
     case 'equipmentGet': return handleEquipmentGet();
     case 'equipmentSetGroups': return handleEquipmentSetGroups(payload);
     case 'equipmentSetAttendance': return handleEquipmentSetAttendance(payload);
@@ -2588,7 +2600,7 @@ function dispatch(action, payload) {
 
 var READ_ONLY_ACTIONS = {
   home: true, getMySubmissions: true, getNextWork: true, getMyReviewProgress: true,
-  myLearningGrades:true, gallery: true, honors: true, teacherWorkReviews: true, teacherAllReviews: true, listClasses: true, rosterFromFile: true, downloadBundle: true, equipmentGet: true, teacherFetch: true,
+  teacherStudentProgress:true,myLearningGrades:true, gallery: true, honors: true, teacherWorkReviews: true, teacherAllReviews: true, listClasses: true, rosterFromFile: true, downloadBundle: true, equipmentGet: true, teacherFetch: true,
   renameUploads: true, // 只改雲端硬碟檔名、不寫資料，而且可能跑好幾分鐘，不能拿鎖卡住全班（見 handleRenameUploads）
   verifyTeacher: true, accountStatus: true, login: true // 只讀帳號資料、不寫試算表（登入失敗次數記在快取裡），不用拿鎖也不用換資料版本
 };
@@ -2708,11 +2720,17 @@ function handleTeacherSetRubricScore(payload){
   if(!checkPasscode(payload)) return {ok:false,error:'unauthorized'};
   var work=submissionByCode(payload.workCode);if(!work) return {ok:false,error:'no_work'};
   var cfg=readConfig(true),criteria=criteriaForAssignment(cfg,work.assignment),scores=payload.scores||{};
-  if(!criteria.every(function(c){var v=scores[c.key];return typeof v==='number'&&isFinite(v)&&v>=1&&v<=5&&Math.floor(v)===v;})) return {ok:false,error:'criteria_changed'};
-  var clean={};criteria.forEach(function(c){clean[c.key]=scores[c.key];});
+  var code=String(work.workCode),fit=payload.topicFit;
+  if(fit!==undefined&&['no','barely','yes'].indexOf(fit)<0)return {ok:false,error:'invalid_topic_fit'};
+  if(fit!=='no'&&!criteria.every(function(c){var v=scores[c.key];return typeof v==='number'&&isFinite(v)&&v>=1&&v<=5&&Math.floor(v)===v;})) return {ok:false,error:'criteria_changed'};
+  var clean={};criteria.forEach(function(c){if(Number.isInteger(scores[c.key])&&scores[c.key]>=1&&scores[c.key]<=5)clean[c.key]=scores[c.key];});
+  cfg.topicFitByWork=cfg.topicFitByWork||{};cfg.returnedByWork=cfg.returnedByWork||{};
+  if(fit!==undefined){cfg.topicFitByWork[code]=fit;if(fit==='no')cfg.returnedByWork[code]={reason:'不符合作業題旨，請重拍並重新繳交。',at:Date.now(),topicFit:true};else if(cfg.returnedByWork[code]&&cfg.returnedByWork[code].topicFit)delete cfg.returnedByWork[code];}
   cfg.teacherScoresByWork=cfg.teacherScoresByWork||{};
-  cfg.teacherScoresByWork[String(work.workCode)]={scores:clean,at:Date.now()};writeConfig(cfg);
-  return {ok:true,scores:clean,teacherOverall:reviewMean(criteria,clean)};
+  if(fit!=='no')cfg.teacherScoresByWork[code]={scores:clean,at:Date.now()};
+  else clean=(cfg.teacherScoresByWork[code]||{}).scores||{};
+  writeConfig(cfg);
+  return {ok:true,scores:clean,teacherOverall:fit==='no'?null:reviewMean(criteria,clean),topicFit:fit,returned:cfg.returnedByWork[code]||null};
 }
 // Seeking always pauses. A separate continue action prevents accidentally running the clock while adjusting.
 function handleEquipmentSeek(payload){
@@ -2738,14 +2756,17 @@ function buildLearningGrades(cfg,submissions,reviews,eq){
       var works=rows.filter(function(w){return canonSeatServer(w.studentSeat)===k&&normAssignment(w.assignment)===normAssignment(a);});
       var valid=works.filter(function(w){return !w.returned;}),nums=[];
       valid.forEach(function(w){var score=source==='teacher'?w.teacherOverall:source==='peer'?w.overall:(w.teacherOverall!=null&&w.baseOverall!=null?w.teacherOverall*0.8+w.baseOverall*0.2:null);if(score!=null)nums.push(score);});
-      if(works.length)workAdjustment+=works.reduce(function(sum,w){return sum+(w.bonus||0)-(w.returned?RETURN_PENALTY:0);},0)/works.length;
+      if(valid.length)workAdjustment+=valid.reduce(function(sum,w){return sum+(w.bonus||0);},0)/valid.length;
+      var topicPenalty=works.filter(function(w){return w.returned&&w.topicFit==='no';}).length*RETURN_PENALTY;
+      var ordinary=works.filter(function(w){return w.returned&&w.topicFit!=='no';});
+      workAdjustment-=topicPenalty+(works.length?ordinary.length*RETURN_PENALTY/works.length:0);
       var status=!valid.length?(works.length?'退回待補交':'缺交'):nums.length<valid.length?'待評分':'已評分';
       if(!valid.length)missing++;else if(nums.length<valid.length)pending++;
-      return {assignment:a,status:status,submitted:valid.length,score:!valid.length?0:nums.length===valid.length?round2(nums.reduce(function(x,y){return x+y;},0)/nums.length):null};
+      return {assignment:a,status:status,topicPenalty:round2(topicPenalty),submitted:valid.length,score:!valid.length?0:nums.length===valid.length?round2(nums.reduce(function(x,y){return x+y;},0)/nums.length):null};
     });
     var base=round2(items.reduce(function(sum,x){return sum+(x.score||0);},0));
     var att=(((cfg.attendanceBonus||{})[k]||{}).points||0)*ATTENDANCE_BONUS,award=0;
-    Object.keys(cfg.awardsByWork||{}).forEach(function(code){var rec=cfg.awardsByWork[code];if(canonSeatServer(rec.seat)===k)award+=Number(rec.bonus)||0;});
+    Object.keys(cfg.awardsByWork||{}).forEach(function(code){var rec=cfg.awardsByWork[code];if(canonSeatServer(rec.seat)===k&&(cfg.topicFitByWork||{})[code]!=='no')award+=Number(rec.bonus)||0;});
     return {seat:st.seat,name:st.name,items:items,assignmentTotal:base,attendance:round2(att),awards:round2(award),workAdjustment:round2(workAdjustment),total:round2(base+att+award+workAdjustment),max:assignments.length*5,pending:pending,missing:missing};
   }).sort(function(a,b){return Number(a.seat)-Number(b.seat);})};
 }
@@ -2757,4 +2778,102 @@ function handleMyLearningGrades(payload){
   if(!matching)return {ok:false,error:'identity_not_found'};
   var all=buildLearningGrades(cfg,subs,dropTestReviews(readReviews()),eq);
   return {ok:true,source:all.source,row:all.rows.filter(function(r){return canonSeatServer(r.seat)===canonSeatServer(parts[0]);})[0]||null};
+}
+
+function equipmentDay_(){return Utilities.formatDate(new Date(),'Asia/Taipei','yyyy-MM-dd');}
+function equipmentRoundRunning_(eq){return !!eq.startedAt&&!eq.endedAt&&equipmentElapsedMs(eq,Date.now())<equipmentTotalMinutes(eq)*60000;}
+function equipmentMemberOrder_(g){var by={};(g.members||[]).forEach(function(m){by[canonSeatServer(m.seat)]=m;});var seen={};return (g.order||[]).concat(g.members||[]).filter(function(m){var k=canonSeatServer(m.seat);if(!by[k]||seen[k])return false;seen[k]=true;return true;}).map(function(m){var x=by[canonSeatServer(m.seat)];return {seat:x.seat,name:x.name};});}
+function equipmentOrderLog_(g,actor,action,detail){g.orderLog=(g.orderLog||[]).concat([{at:Date.now(),actor:actor,action:action,detail:detail||''}]).slice(-25);}
+function equipmentShuffleGroup_(p){
+  if(!checkPasscode(p))return {ok:false,error:'unauthorized'};
+  var eq=readEquipment(),g=findGroup(eq,p.groupName),day=equipmentDay_();
+  if(!g)return {ok:false,error:'not_found'};
+  if(g.orderConfirmedDay===day)return {ok:false,error:'order_locked'};
+  if(equipmentRoundRunning_(eq))return {ok:false,error:'round_running'};
+  var order=equipmentMemberOrder_(g),first=presentOrderForServer(g)[0];
+  for(var i=order.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1)),t=order[i];order[i]=order[j];order[j]=t;}
+  var eligible=order.filter(function(m){return (g.members||[]).some(function(x){return canonSeatServer(x.seat)===canonSeatServer(m.seat)&&x.present!==false;});});
+  if(first&&eligible.length>1&&canonSeatServer(eligible[0].seat)===canonSeatServer(first.seat)){var i0=order.indexOf(eligible[0]),i1=order.indexOf(eligible[1]);order[i0]=eligible[1];order[i1]=eligible[0];}
+  g.order=order;g.waiverLog=[];g.waivedSeats=[];equipmentOrderLog_(g,'教師','隨機分配');writeEquipment(eq);return {ok:true,equipment:eq};
+}
+function equipmentGroupChange_(p){
+  var eq=readEquipment(),g=findGroup(eq,p.groupName),day=equipmentDay_();
+  var actor=g&&(g.members||[]).filter(function(m){return canonNorm(m.seat+'::'+m.name)===p.studentNorm;})[0];
+  if(!actor)return {ok:false,error:'not_group_member'};
+  var name=actor.seat+'號 '+actor.name;
+  if(p.kind==='transfer'){
+    if(eq.endedAt||eq.startedAt&&!equipmentRoundRunning_(eq))return {ok:false,error:'round_finished'};
+    var order=presentOrderForServer(g),elapsed=eq.startedAt?equipmentElapsedMs(eq,Date.now()):0;
+    var built=buildEquipSegmentsServer_(order,order.length?equipmentTotalMinutes(eq)*60000/order.length:0,elapsed,g.waivedSeats||[],g.waiverLog||[]);
+    var from=built.segments.filter(function(x){return canonSeatServer(x.seat)===canonSeatServer(p.fromSeat);})[0],to=built.segments.filter(function(x){return canonSeatServer(x.seat)===canonSeatServer(p.toSeat);})[0];
+    if(!from||!to||from===to||from.waived||to.waived||from.start+from.duration<=elapsed||to.start+to.duration<=elapsed)return {ok:false,error:'invalid_transfer'};
+    g.waiverLog=(g.waiverLog||[]).concat([{seat:from.seat,name:from.name,toSeat:to.seat,at:Date.now(),elapsedMs:elapsed}]);
+    g.waivedSeats=(g.waivedSeats||[]).concat([from.seat]);equipmentOrderLog_(g,name,'轉讓時間',from.name+' → '+to.name);
+  }else{
+    if(g.orderConfirmedDay===day)return {ok:false,error:'order_locked'};
+    if(equipmentRoundRunning_(eq))return {ok:false,error:'round_running'};
+    if(p.kind==='confirm'){
+      if(!presentOrderForServer(g).length)return {ok:false,error:'no_order'};
+      g.orderConfirmedDay=day;equipmentOrderLog_(g,name,'確認今日順序');
+    }else if(p.kind==='order'){
+      if(g.orderEditedDay===day)return {ok:false,error:'order_edit_used'};
+      var by={},seen={};equipmentMemberOrder_(g).forEach(function(m){by[canonSeatServer(m.seat)]=m;});
+      if(!Array.isArray(p.order)||p.order.length!==Object.keys(by).length||!p.order.every(function(v){var k=canonSeatServer(v);if(!by[k]||seen[k])return false;seen[k]=true;return true;}))return {ok:false,error:'invalid_order'};
+      g.order=p.order.map(function(v){return by[canonSeatServer(v)];});g.orderEditedDay=day;g.waiverLog=[];g.waivedSeats=[];equipmentOrderLog_(g,name,'調整順序',g.order.map(function(m){return m.seat;}).join(' → '));
+    }else return {ok:false,error:'invalid_action'};
+  }
+  writeEquipment(eq);return {ok:true,equipment:eq};
+}
+function teacherStudentProgress_(p){
+  if(!checkPasscode(p))return {ok:false,error:'unauthorized'};
+  var k=canonSeatServer(p.seat),cfg=readConfig(),subs=readSubmissions(),reviews=dropTestReviews(readReviews());
+  var mine=subs.filter(function(w){return canonSeatServer(w.studentSeat)===k;}),ids={};mine.forEach(function(w){ids[w.id]=true;});
+  return {ok:true,submitted:mine.length,reviewed:reviews.filter(function(r){return seatOfNorm(r.reviewerNorm)===k;}).length,received:reviews.filter(function(r){return ids[r.workId];}).length,assignments:(cfg.assignments||[]).map(function(a){var scope={};subs.forEach(function(w){if(normAssignment(w.assignment)===normAssignment(a))scope[w.id]=true;});var own=mine.filter(function(w){return scope[w.id];});return {name:a,submitted:own.length,returned:own.filter(function(w){return !!returnedInfo(cfg,w.workCode);}).length,reviewed:reviews.filter(function(r){return scope[r.workId]&&seatOfNorm(r.reviewerNorm)===k;}).length,received:reviews.filter(function(r){return scope[r.workId]&&ids[r.workId];}).length};})};
+}
+function teacherResetPeerReviews_(p){
+  if(!checkPasscode(p))return {ok:false,error:'unauthorized'};
+  if(p.confirm!=='重新評分')return {ok:false,error:'confirmation_required'};
+  var sheet=getSheet('Reviews'),count=sheet.getLastRow()-1;
+  var cfg=readConfig(true),stamp=Date.now();
+  if(count>0){
+    var backup=getSheet('Reviews_Backup_'+stamp),values=sheet.getRange(1,1,count+1,5).getValues();
+    backup.getRange(1,1,values.length,5).setValues(values);SpreadsheetApp.flush();
+    sheet.getRange(2,1,count,5).clearContent();SpreadsheetApp.flush();
+  }
+  cfg.flaggedReviewers={};cfg.peerReviewResetAt=stamp;writeConfig(cfg);
+  return {ok:true,removed:Math.max(0,count)};
+}
+
+function legacyDefaultCriteria_(list){return Array.isArray(list)&&list.length===6&&list.every(function(c,i){return c.key===["appeal","likeness","composition","color","originality","completion"][i]&&c.label===["有沒有吸引力？","一眼知道是肖像嗎？","構圖舒服嗎？","色彩有一致性嗎？","有沒有自己的特色？","整體設計完成度"][i];});}
+
+function buildEquipSegmentsServer_(order,perMs,elapsed,waivedSeats,waiverEvents){
+  var totalMs=order.length*perMs;
+  var segments=order.map(function(p,i){return {seat:p.seat,name:p.name,start:i*perMs,duration:perMs,waived:false};});
+  var events=(waiverEvents||[]).slice().sort(function(a,b){return a.elapsedMs-b.elapsedMs;});
+  // Legacy missing logs are treated as waivers before this round began.
+  waivedSeats.forEach(function(seat){if(!events.some(function(e){return canonSeatServer(e.seat)===canonSeatServer(seat);})) events.push({seat:seat,elapsedMs:0});});
+  events.sort(function(a,b){return a.elapsedMs-b.elapsedMs;});
+  events.forEach(function(event){
+    var time=Math.max(0,Math.min(totalMs,Number(event.elapsedMs)||0));
+    var target=segments.findIndex(function(s){return canonSeatServer(s.seat)===canonSeatServer(event.seat);});
+    if(target<0||segments[target].waived) return;
+    var active=segments.findIndex(function(s){return !s.waived&&time<s.start+s.duration;});
+    if(active<0||target<active) return;
+    if(event.toSeat!=null){applyEquipmentTransfer_(segments,target,event.toSeat,time);return;}
+    segments[target].waived=true;
+    var from=active,lockedEnd=time;
+    if(target===active){segments[active].duration=Math.max(0,time-segments[active].start);from=active+1;}
+    else if(time>segments[active].start){lockedEnd=segments[active].start+segments[active].duration;from=active+1;}
+    var rest=segments.slice(from),count=rest.filter(function(s){return !s.waived;}).length;
+    var cursor=lockedEnd,budget=Math.max(0,totalMs-lockedEnd);
+    rest.forEach(function(s){s.start=cursor;s.duration=s.waived?0:(count?budget/count:0);if(!s.waived){cursor+=s.duration;budget-=s.duration;count--;}});
+  });
+  return {segments:segments,totalMs:segments.reduce(function(end,s){return Math.max(end,s.start+s.duration);},0)};
+}
+function applyEquipmentTransfer_(segments,target,toSeat,time){
+  var donor=segments[target],recipient=segments.find(function(x){return canonSeatServer(x.seat)===canonSeatServer(toSeat);});
+  if(!recipient||recipient===donor||recipient.waived||recipient.start+recipient.duration<=time)return;
+  var used=Math.max(0,time-donor.start),left=donor.duration-used;if(left<=0)return;
+  donor.duration=used;donor.waived=true;recipient.duration+=left;
+  var cursor=0;segments.forEach(function(x){x.start=cursor;cursor+=x.duration;});
 }
