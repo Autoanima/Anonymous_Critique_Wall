@@ -361,14 +361,15 @@ function handleEquipmentGet() {
   var hit=CacheService.getScriptCache().get(clsNs()+'equipmentJson'),eq=null;
   if(hit){try{eq=JSON.parse(hit);}catch(e){}}
   if(!eq) eq=readEquipment();
-  if(eq.clockVersion!==2){
+  var week=equipmentWeek_();
+  if(eq.clockVersion!==2||eq.rotationWeek!==week){
     var lock=LockService.getScriptLock();
     if(lock.tryLock(1000)){
-      try{eq=readEquipment();if(eq.clockVersion!==2){upgradeEquipmentTimer(eq);writeEquipment(eq);}}
+      try{eq=readEquipment();var upgraded=eq.clockVersion!==2;if(upgraded)upgradeEquipmentTimer(eq);if(applyWeeklyRotation_(eq,week)||upgraded)writeEquipment(eq);}
       finally{lock.releaseLock();}
-    }
+    }else return {ok:true,equipment:eq};
   }
-  putEquipmentCache(eq);return {ok:true,equipment:eq};
+  return {ok:true,equipment:eq};
 }
 
 /**
@@ -410,7 +411,7 @@ function handleEquipmentSetGroups(payload) {
       name: g.name, members: members, order: order, leader: old ? (old.leader || '') : '',
       equipmentStatus: old ? old.equipmentStatus : [],
       waivedSeats: old ? (old.waivedSeats || []) : [],
-      waiverLog: old ? (old.waiverLog || []) : [],
+      waiverLog: old ? (old.waiverLog || []) : [], weeklyLeader:old&&old.weeklyLeader, weeklyWeek:old&&old.weeklyWeek, weeklyAnchor:old&&old.weeklyAnchor,
       orderLog:old?(old.orderLog||[]):[], orderEditedDay:old?(old.orderEditedDay||''):'', orderConfirmedDay:old?(old.orderConfirmedDay||''):''
     };
   });
@@ -474,7 +475,7 @@ function handleEquipmentBuildOrder(payload) {
       var j = Math.floor(Math.random() * (i + 1));
       var t = all[i]; all[i] = all[j]; all[j] = t;
     }
-    g.order = all.map(function (m) { return { seat: m.seat, name: m.name }; });
+    g.order = weeklyLeaderFirst_(g,all.map(function (m) { return { seat: m.seat, name: m.name }; }));
     // 重新排順序等於是開新的一堂課，器材會重新借出去，歸還勾選也跟著整批重置；
     // 棄權紀錄也是針對這一輪的順序才有意義，一起清空。
     g.equipmentStatus = (eq.itemTypes || []).map(function () { return defaultEquipmentStatus(); });
@@ -653,7 +654,7 @@ function handleEquipmentResetReturned(payload) {
 /** 開始（或重新開始）全班共用的時間軸，從頭計時。 */
 function handleEquipmentStart(payload) {
   if(!checkPasscode(payload)) return {ok:false,error:'unauthorized'};
-  var eq=readEquipment();upgradeEquipmentTimer(eq);
+  var eq=readEquipment();upgradeEquipmentTimer(eq);applyWeeklyRotation_(eq,equipmentWeek_());
   if(!eq.groups.some(function(g){return presentOrderForServer(g).length>0;})) return {ok:false,error:'no_order'};
   var restarting=!!eq.startedAt;
   eq.startedAt=Date.now();eq.resumedAt=eq.startedAt;eq.pausedAt=null;eq.endedAt=null;eq.elapsedMs=0;eq.pausedTotalMs=0;
@@ -975,7 +976,8 @@ function pickNext(submissions, reviews, norm, step) {
 function criteriaForAssignment(cfg,assignment){
   var map=cfg.assignmentCriteria||{},wanted=normAssignment(assignment);
   var key=Object.keys(map).filter(function(k){return normAssignment(k)===wanted;})[0];
-  var extra=key!==undefined&&Array.isArray(map[key])?map[key]:cfg.criteria||[];
+  var known=(cfg.assignments||[]).some(function(a){return normAssignment(a)===wanted;});
+  var extra=key!==undefined&&Array.isArray(map[key])?map[key]:known?cfg.criteria||[]:[];
   return [{key:'overall',label:'給幾顆星'}].concat(extra.filter(function(c){return c.key!=='overall'&&c.label!=='給幾顆星';}));
 }
 function uniqueCriteria(lists){
@@ -2558,6 +2560,8 @@ function dispatch(action, payload) {
     case 'equipmentShuffleGroup': return equipmentShuffleGroup_(payload);
     case 'teacherStudentProgress': return teacherStudentProgress_(payload);
     case 'teacherResetPeerReviews': return teacherResetPeerReviews_(payload);
+    case 'equipmentConfirmAllReturns': return confirmAllEquipmentReturns_(payload);
+    case 'teacherAttendanceHistory': return attendanceHistory_(payload);
     case 'equipmentGet': return handleEquipmentGet();
     case 'equipmentSetGroups': return handleEquipmentSetGroups(payload);
     case 'equipmentSetAttendance': return handleEquipmentSetAttendance(payload);
@@ -2600,7 +2604,7 @@ function dispatch(action, payload) {
 
 var READ_ONLY_ACTIONS = {
   home: true, getMySubmissions: true, getNextWork: true, getMyReviewProgress: true,
-  teacherStudentProgress:true,myLearningGrades:true, gallery: true, honors: true, teacherWorkReviews: true, teacherAllReviews: true, listClasses: true, rosterFromFile: true, downloadBundle: true, equipmentGet: true, teacherFetch: true,
+  teacherAttendanceHistory:true,teacherStudentProgress:true,myLearningGrades:true, gallery: true, honors: true, teacherWorkReviews: true, teacherAllReviews: true, listClasses: true, rosterFromFile: true, downloadBundle: true, equipmentGet: true, teacherFetch: true,
   renameUploads: true, // 只改雲端硬碟檔名、不寫資料，而且可能跑好幾分鐘，不能拿鎖卡住全班（見 handleRenameUploads）
   verifyTeacher: true, accountStatus: true, login: true // 只讀帳號資料、不寫試算表（登入失敗次數記在快取裡），不用拿鎖也不用換資料版本
 };
@@ -2794,7 +2798,7 @@ function equipmentShuffleGroup_(p){
   for(var i=order.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1)),t=order[i];order[i]=order[j];order[j]=t;}
   var eligible=order.filter(function(m){return (g.members||[]).some(function(x){return canonSeatServer(x.seat)===canonSeatServer(m.seat)&&x.present!==false;});});
   if(first&&eligible.length>1&&canonSeatServer(eligible[0].seat)===canonSeatServer(first.seat)){var i0=order.indexOf(eligible[0]),i1=order.indexOf(eligible[1]);order[i0]=eligible[1];order[i1]=eligible[0];}
-  g.order=order;g.waiverLog=[];g.waivedSeats=[];equipmentOrderLog_(g,'教師','隨機分配');writeEquipment(eq);return {ok:true,equipment:eq};
+  g.order=weeklyLeaderFirst_(g,order);g.waiverLog=[];g.waivedSeats=[];equipmentOrderLog_(g,'教師','隨機分配');writeEquipment(eq);return {ok:true,equipment:eq};
 }
 function equipmentGroupChange_(p){
   var eq=readEquipment(),g=findGroup(eq,p.groupName),day=equipmentDay_();
@@ -2819,7 +2823,7 @@ function equipmentGroupChange_(p){
       if(g.orderEditedDay===day)return {ok:false,error:'order_edit_used'};
       var by={},seen={};equipmentMemberOrder_(g).forEach(function(m){by[canonSeatServer(m.seat)]=m;});
       if(!Array.isArray(p.order)||p.order.length!==Object.keys(by).length||!p.order.every(function(v){var k=canonSeatServer(v);if(!by[k]||seen[k])return false;seen[k]=true;return true;}))return {ok:false,error:'invalid_order'};
-      g.order=p.order.map(function(v){return by[canonSeatServer(v)];});g.orderEditedDay=day;g.waiverLog=[];g.waivedSeats=[];equipmentOrderLog_(g,name,'調整順序',g.order.map(function(m){return m.seat;}).join(' → '));
+      g.order=weeklyLeaderFirst_(g,p.order.map(function(v){return by[canonSeatServer(v)];}));g.orderEditedDay=day;g.waiverLog=[];g.waivedSeats=[];equipmentOrderLog_(g,name,'調整順序',g.order.map(function(m){return m.seat;}).join(' → '));
     }else return {ok:false,error:'invalid_action'};
   }
   writeEquipment(eq);return {ok:true,equipment:eq};
@@ -2876,4 +2880,46 @@ function applyEquipmentTransfer_(segments,target,toSeat,time){
   var used=Math.max(0,time-donor.start),left=donor.duration-used;if(left<=0)return;
   donor.duration=used;donor.waived=true;recipient.duration+=left;
   var cursor=0;segments.forEach(function(x){x.start=cursor;cursor+=x.duration;});
+}
+
+function equipmentWeek_(){
+  var day=equipmentDay_().split('-').map(Number), n=Math.floor(Date.UTC(day[0],day[1]-1,day[2])/86400000);
+  return Math.floor((n+3)/7);
+}
+function weeklyLeaderFirst_(g,order){
+  if(g.weeklyLeader==null)return order;
+  var i=order.findIndex(function(m){return canonSeatServer(m.seat)===canonSeatServer(g.weeklyLeader);});
+  return i>0?[order[i]].concat(order.slice(0,i),order.slice(i+1)):order;
+}
+function applyWeeklyRotation_(eq,week){
+  if(eq.rotationWeek===week||equipmentRoundRunning_(eq))return false;
+  var day=equipmentDay_();
+  (eq.groups||[]).forEach(function(g){
+    if(g.orderConfirmedDay===day){if(!Number.isInteger(g.weeklyAnchor))g.weeklyAnchor=week+1;return;}
+    var roster=(g.members||[]).map(function(m){return {seat:m.seat,name:m.name};});
+    if(!roster.length)return;
+    if(!Number.isInteger(g.weeklyAnchor))g.weeklyAnchor=week;
+    var leader=roster.splice(Math.max(0,week-g.weeklyAnchor)%roster.length,1)[0];
+    for(var i=roster.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1)),t=roster[i];roster[i]=roster[j];roster[j]=t;}
+    g.weeklyLeader=leader.seat;g.weeklyWeek=week;g.order=[leader].concat(roster);g.waiverLog=[];g.waivedSeats=[];
+    g.orderEditedDay='';g.orderConfirmedDay='';equipmentOrderLog_(g,'系統','每週分配','組長 '+leader.seat+'號 '+leader.name);
+  });
+  if(eq.startedAt){eq.startedAt=null;eq.endedAt=null;eq.pausedAt=null;eq.resumedAt=null;eq.elapsedMs=0;eq.pausedTotalMs=0;}
+  eq.rotationWeek=week;return true;
+}
+function confirmAllEquipmentReturns_(p){
+  if(!checkPasscode(p))return {ok:false,error:'unauthorized'};
+  var eq=readEquipment(),at=Date.now();
+  syncEquipmentReturned(eq);
+  (eq.groups||[]).forEach(function(g){g.equipmentStatus.forEach(function(st){
+    if(!st.reported){st.reported=true;st.reportedBySeat='';st.reportedByName='教師';st.reportedAt=at;}
+    st.confirmed=true;
+  });});
+  writeEquipment(eq);return {ok:true,equipment:eq};
+}
+function attendanceHistory_(p){
+  if(!checkPasscode(p))return {ok:false,error:'unauthorized'};
+  var key=canonSeatServer(p.seat),sh=getSheet('點名加分'),n=sh.getLastRow();
+  var rows=n>1?sh.getRange(2,1,n-1,7).getValues():[];
+  return {ok:true,entries:rows.filter(function(r){return canonSeatServer(r[1])===key;}).reverse().map(function(r){return {at:r[0],delta:Number(r[4]),reason:String(r[6]||'')};})};
 }

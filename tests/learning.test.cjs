@@ -62,3 +62,18 @@ assert.equal(c.teacherResetPeerReviews_({passcode:'fixture',confirm:'重新評�
 assert.deepEqual(log,['backup','flush','clear','flush']);
 assert.equal(c.handleAddReview({workId:'w1',reviewerNorm:'2::乙',scores:{overall:4,a:4,b:4,c:4}}).error,'reviews_reset');
 console.log('PASS: star defaults, extra criteria validation, topic return and author-only penalty, daily group lock, random leader rotation, transfer accounting, return report version, and backup-first reset.');
+
+eq.startedAt=null;eq.endedAt=null;eq.itemTypes=['相機','電池'];
+eq.groups[0].orderConfirmedDay='';eq.groups[0].orderEditedDay='';
+assert.equal(c.applyWeeklyRotation_(eq,200),true);assert.equal(eq.groups[0].order[0].seat,'1');
+assert.equal(c.applyWeeklyRotation_(eq,200),false);
+assert.equal(c.applyWeeklyRotation_(eq,201),true);assert.equal(eq.groups[0].order[0].seat,'2');
+assert.equal(c.applyWeeklyRotation_(eq,202),true);assert.equal(eq.groups[0].order[0].seat,'1');
+assert.equal(c.confirmAllEquipmentReturns_({}).error,'unauthorized');
+assert.equal(c.confirmAllEquipmentReturns_({passcode:'fixture'}).ok,true);
+assert(eq.groups[0].equipmentStatus.every(x=>x.confirmed&&x.reported));
+c.getSheet=()=>({getLastRow:()=>3,getRange:()=>({getValues:()=>[[1,'01','甲','扣分',-.5,-.5,'原因一'],[2,'02','乙','加分',.5,.5,'原因二']]})});
+assert.equal(c.attendanceHistory_({seat:'1'}).error,'unauthorized');
+assert.deepEqual(copy(c.attendanceHistory_({passcode:'fixture',seat:'1'}).entries),[{at:1,delta:-.5,reason:'原因一'}]);
+assert.deepEqual(copy(c.criteriaForAssignment(cfg,'新作業')),[{key:'overall',label:'給幾顆星'}]);
+console.log('PASS: weekly leader fairness, complete return, private attendance history and stars-only new assignment.');
