@@ -531,6 +531,9 @@ a.navbtn{text-decoration:none;text-align:center;display:inline-block;}
 <body>
 <div id="app"><div class="shell"><main class="content"><p class="hint">載入中...</p></main></div></div>
 <iframe name="uploadTarget" id="uploadTarget" style="display:none" aria-hidden="true" title="上傳處理（不會顯示內容）"></iframe>
+<script src="camera-exif.js"></script>
+<script src="migration-config.js"></script>
+<script src="supabase-client.js"></script>
 <script>
 (function(){
 'use strict';
@@ -919,6 +922,12 @@ function apiGet(action, payload){
     var tp = teacherAuthPasscode();
     if(tp) payload.teacherPass = tp;
   }
+  var backend=window.ClassroomBackend&&ClassroomBackend.endpoint(apiUrl);
+  if(backend){
+    payload=payload||{};
+    if(action==='equipmentReportReturned'||action==='equipmentWaive'){payload.studentNorm=identityNorm();payload.token=getToken();payload.teacherPass=teacherAuthPasscode();}
+    return ClassroomBackend.request(backend,action||'home',payload,clsId).then(function(json){if(json&&json.error==='auth'){handleAuthFailure();throw Error('請重新登入');}if(json&&Array.isArray(json.assignments))assignmentsList=json.assignments;return json;});
+  }
   var qs = 'action=' + encodeURIComponent(action || 'home');
   if(clsId) qs += '&cls=' + encodeURIComponent(clsId);
   if(payload) qs += '&payload=' + encodeURIComponent(JSON.stringify(payload));
@@ -949,6 +958,8 @@ function handleAuthFailure(){
 // 事件（那個訊號不準，常常要等很久甚至不觸發），送出後就馬上開始
 // 用 apiGet 輪詢確認資料有沒有真的存進去，靠輪詢的重試機制來處理時間差。
 function postFormNoRead(action, payload, freshTarget){
+  var backend=window.ClassroomBackend&&ClassroomBackend.endpoint(apiUrl);
+  if(backend&&action==='addSubmission'){ClassroomBackend.upload(backend,payload,clsId);return;}
   var form = document.createElement('form');
   form.method = 'POST';
   form.action = apiUrl;
@@ -1117,7 +1128,8 @@ function resizeImageFile(file){
         var ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0, cw, ch);
         var dataUrl = canvas.toDataURL('image/jpeg', RESIZE_QUALITY);
-        resolve(dataUrl);
+        var metadata=CameraExif.read(CameraExif.fromDataUrl(e.target.result));
+        resolve(metadata?CameraExif.dataUrl(CameraExif.insert(CameraExif.fromDataUrl(dataUrl),metadata,cw,ch)):dataUrl);
       };
       img.onerror = function(){ reject(new Error('圖片讀取失敗')); };
       img.src = e.target.result;
@@ -4081,6 +4093,7 @@ function updateSubmitWaitNote(waitedMs, retried){
     : '同學很多人同時在交，排隊處理中（已等 '+sec+' 秒），請不要關閉或重新整理…';
 }
 function pollForSubmission(id, attempt, startedAt, retried){
+  var uploadError=window.ClassroomBackend&&ClassroomBackend.error(id);if(uploadError)return Promise.reject(new Error(uploadError));
   startedAt = startedAt || Date.now();
   var delay = attempt === 0 ? 400 : (attempt < 8 ? 600 : 1500); // 先密集查，等久了就放慢
   return new Promise(function(resolve){ setTimeout(resolve, delay); }).then(function(){

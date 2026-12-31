@@ -1,0 +1,4 @@
+[functions.classroom-api]
+# Existing classroom password/session authentication is enforced in index.ts.
+# Anonymous home/gallery/login requests must be able to enter the gateway.
+verify_jwt = false

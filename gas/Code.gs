@@ -2544,6 +2544,7 @@ function handleDownloadBundle(payload) {
 
 function dispatch(action, payload) {
   switch (action) {
+    case 'exportReportsToSheet': return handleExportReportsToSheet(payload);
     case 'home': return handleHome();
     case 'getMySubmissions': return handleGetMySubmissions(payload);
     case 'addSubmission': return handleAddSubmission(payload);

@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import {createWorkbook} from '../supabase/functions/classroom-api/workbook.mjs';
+import {createDomain} from '../supabase/functions/classroom-api/domain.mjs';
+const initial={revision:0,properties:{AUTH_PEPPER:'test-only-pepper'},sheets:{}};
+let wb=createWorkbook(initial),app=createDomain(wb.services,{backup:l=>wb.backup(l)});
+const home=app.run('home',{});
+assert.equal(home.submissionCount,0);
+assert.equal(home.reviewCount,0);
+const cfg=app.config();
+cfg.teacherPasscode='test-only-pass';cfg.className='Fixture';
+const config=wb.services.SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Config');
+config.getRange(2,1).setValue(JSON.stringify(cfg));
+wb=createWorkbook({properties:wb.properties(),sheets:wb.changes()});app=createDomain(wb.services,{backup:l=>wb.backup(l)});
+const members=Array.from({length:30},(_,i)=>({seat:String(i+1),name:'測試'+(i+1)}));
+assert(app.run('equipmentSetGroups',{passcode:cfg.teacherPasscode,groups:[{name:'A',members}]}).ok);
+for(const member of members){
+  assert(app.run('register',{seat:member.seat,pwHash:'a'.repeat(64)}).ok);
+  const login=app.run('login',{seat:member.seat,pwHash:'a'.repeat(64)});
+  assert(login.ok);
+  assert(app.authorize('getMySubmissions',{studentNorm:member.seat+'::'+member.name,token:login.token}));
+  assert(!app.authorize('getMySubmissions',{studentNorm:member.seat+'::'+member.name,token:'wrong'}));
+}
+assert.equal(wb.services.Utilities.base64EncodeWebSafe(wb.services.Utilities.computeHmacSha256Signature('message','key')),'bp7ym3X__Ft6uuUn1Y_a2y_kLnIZARl2kXNDBl9Y7Uo=');
+const state={revision:1,properties:wb.properties(),sheets:Object.fromEntries(wb.services.SpreadsheetApp.getActiveSpreadsheet().getSheets().map(sh=>[sh.getName(),sh.getDataRange().getValues()]))};
+const reload=createDomain(createWorkbook(state).services,{backup:l=>({name:l})});
+assert.equal(reload.run('equipmentGet',{}).equipment.groups[0].members.length,30);
+assert.equal(reload.run('teacherFetch',{passcode:'wrong'}).error,'unauthorized');
+assert(reload.run('teacherFetch',{passcode:cfg.teacherPasscode}).ok);
+assert(reload.run('exportReportsToSheet',{passcode:cfg.teacherPasscode}).ok);
+console.log('PASS: PostgreSQL-compatible workbook, 30 migrated-account login/token checks, reload, teacher authorization and report generation.');
