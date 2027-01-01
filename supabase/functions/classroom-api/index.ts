@@ -7,7 +7,7 @@ import { photoStore } from './photos.ts';
 import {same,schoolPassword,managementDigest,adminToken,isAdmin,directory,deletionManifest,purgeDue} from './administration.ts';
 import {socialAction,gallery as socialGallery,honors as socialHonors,writeSheet,readConfig as socialConfig,works as socialWorks,visibility as socialVisibility} from './social.mjs';
 import {purgeOverflow} from './overflow.ts';
-import {academicAction,policy as academicPolicy,publicWorks,revisions,recordSubmission,recordEquipment} from './academic.mjs';
+import {academicAction,policy as academicPolicy,publicWorks,revisions,recordSubmission,recordEquipment,recordAttendance} from './academic.mjs';
 
 const URL_BASE=Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY=Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -225,13 +225,15 @@ Deno.serve(async(req)=>{
         let value:any;
         if(action==='socialSettings'){
           if(!teacher)return response({ok:false,error:'unauthorized'},403);
-          if(typeof p.className!=='string'||!Array.isArray(p.assignments)||!p.assignments.length||p.assignments.length>100||p.assignments.some((a:any)=>typeof a!=='string'||!a.trim()||a.length>100)||new Set(p.assignments).size!==p.assignments.length)return response({ok:false,error:'invalid_assignments'},400);
+          if(typeof p.className!=='string'||!p.className.trim()||p.className.trim().length>40||!Array.isArray(p.assignments)||!p.assignments.length||p.assignments.length>100||p.assignments.some((a:any)=>typeof a!=='string'||!a.trim()||a.length>100)||new Set(p.assignments).size!==p.assignments.length)return response({ok:false,error:'invalid_assignments'},400);
           const previous=socialConfig(snapshot,cls);
           if(academicMode&&(previous.assignments||[]).some((a:string)=>!p.assignments.includes(a)&&socialWorks(snapshot,cls).some(w=>w.assignment===a)))return response({ok:false,error:'assignment_has_work',message:'已有作品的作業名稱請保留，避免成績對應遺失。'},400);
           const saved=domain.run('teacherUpdateConfig',{...previous,...p,passcode:credential,criteria:[{key:'overall',label:'internal compatibility'}],assignmentCriteria:{}},cls);
           if(!saved.ok)return response(saved,400);
           const cfg=JSON.parse(wb.services.SpreadsheetApp.getActiveSpreadsheet().getSheetByName((cls?cls+'_':'')+'Config').getRange(2,1).getValue());cfg.criteria=[];cfg.assignmentCriteria={};cfg.criteriaArchive={};cfg.socialOnly=true;
           cfg.academicPolicy=previous.academicPolicy||{};
+          cfg.academicV2MigratedAt=previous.academicV2MigratedAt;
+          cfg.recommendedByAssignment=previous.recommendedByAssignment||{};
           cfg.academicPolicy.assignments=Object.fromEntries(p.assignments.map((a:string)=>[a,previous.academicPolicy?.assignments?.[a]||{open:true,openAt:new Date().toISOString()}]));
           writeSheet(wb,(cls?cls+'_':'')+'Config',[['json'],[JSON.stringify(cfg)]]);value={ok:true};
         }else value=socialAction(action,p,cls,snapshot,wb,actor,teacher);
@@ -324,6 +326,7 @@ Deno.serve(async(req)=>{
         if(action==='deleteSubmission'&&result.ok){
           for(const name of ['WorkRevisions','WorkGrades','RevisionViews']){const key=(cls?cls+'_':'')+name,rows=effective.sheets[key];if(rows)writeSheet(wb,key,rows.filter((r:any,i:number)=>!i||r[0]!==p.id));}
         }
+        if(action==='equipmentSetAttendance')recordAttendance(effective,wb,cls,result.equipment);
         if(action.startsWith('equipment'))recordEquipment(effective,wb,cls,runtime.equipmentState(cls),Date.now(),action==='equipmentSeek'?Number(p.minutes)*60000:null);
       }
       if(socialMode&&action==='createClass'&&result.ok){

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createWorkbook} from '../supabase/functions/classroom-api/workbook.mjs';
 import {createDomain} from '../supabase/functions/classroom-api/domain.mjs';
-import {academicAction,assignmentGrade,gradebook,recordEquipment,personalDeadline} from '../supabase/functions/classroom-api/academic.mjs';
+import {academicAction,assignmentGrade,gradebook,recordEquipment,personalDeadline,recordAttendance} from '../supabase/functions/classroom-api/academic.mjs';
 import {gallery} from '../supabase/functions/classroom-api/social.mjs';
 const start=Date.parse('2027-01-01T08:50:00+08:00'),now=Date.parse('2027-01-02T10:00:00+08:00'),assignment='攝影作業';
 const members=[1,2,3].map(n=>({seat:String(n),name:'學生'+n,present:true}));
@@ -12,11 +12,12 @@ function feedback(student,id){assert(call('academicFeedback',{workId:id,strength
 function reflect(student,ids){assert(call('academicReflection',{assignment,workIds:ids,changes:'調整曝光與構圖',reason:'依同學回饋保留亮部',nextStep:'再比較不同測光方式'},student).ok);}
 function assess(student){const it=assignmentGrade(snapshot,'',student,assignment,now);assert(call('academicAssess',{seat:student,assignment,feedbackScore:80,reflectionScore:90,peerSignature:it.peerSignature,reflectionSignature:it.reflection.signature,feedbackNote:'建議具體',reflectionNote:'能連結改變與結果'},'1',true).ok);}
 assert.equal(assignmentGrade(snapshot,'','4',assignment,now).status,'等待器材');assert.equal(assignmentGrade(snapshot,'','4',assignment,now).components.completion,null);
+snapshot.sheets.AttendanceRecords=[['day','seat','present','at'],...['1','2','3'].map(s=>['2027-01-01',s,true,'2027-01-01T01:00:00Z'])];
 grade('w1a',80);grade('w1b',100);grade('w2',90);grade('w3',85);
 feedback('1','w2');feedback('1','w3');feedback('2','w1a');feedback('2','w3');reflect('1',['w1a','w1b']);reflect('2',['w2']);assess('1');assess('2');
-assert.equal(gradebook(snapshot,'','1',false,now).rows[0].total,91);assert.equal(gradebook(snapshot,'','2',false,now).rows[0].total,91);
+assert.equal(gradebook(snapshot,'','1',false,now).rows[0].total,91.5);assert.equal(gradebook(snapshot,'','2',false,now).rows[0].total,91.5);
 assert.equal(gradebook(snapshot,'','1',false,now).rows.length,1);assert.equal(gradebook(snapshot,'','1',false,now).rows[0].components.work,90);
-snapshot.sheets.Likes=[['workId','actor'],...Array.from({length:100},(_,i)=>['w1a','student|X|'+i])];assert.equal(gradebook(snapshot,'','1',false,now).rows[0].total,91);
+snapshot.sheets.Likes=[['workId','actor'],...Array.from({length:100},(_,i)=>['w1a','student|X|'+i])];assert.equal(gradebook(snapshot,'','1',false,now).rows[0].total,91.5);
 assert.equal(academicAction('academicWork',{workId:'w1a'},'',snapshot,createWorkbook(snapshot),'',false).teacherGrade,null);
 assert.equal(call('academicScoreWork',{workId:'w2',version:'original',score:100,note:''},'1').error,'unauthorized');
 assert.equal(call('academicScoreWork',{workId:'w1a',version:'original',score:101,note:''},'1',true).error,'invalid_score');
@@ -29,7 +30,13 @@ assert.equal(gallery(snapshot,'','student||2').rows.find(w=>w.id==='w1a').revisi
 assert.equal(call('academicScoreWork',{workId:'w1a',version:'revision-v1',score:90,note:'修改後亮部保留更好'},'1',true).ok,true);
 const wb=createWorkbook(snapshot),domain=createDomain(wb.services,{backup(){}}),state=domain.equipmentState('',now);assert.equal(new Date(state.completedAt(10*60000)).toISOString(),'2027-01-01T01:15:00.000Z');recordEquipment(snapshot,wb,'',state,now);snapshot={...snapshot,sheets:{...snapshot.sheets,...wb.changes()}};
 assert.equal(personalDeadline(snapshot,'','1',assignment).dueAt,'2027-01-01T15:59:59.999Z');
-const missing=structuredClone(snapshot);missing.sheets.Submissions=[snapshot.sheets.Submissions[0],...snapshot.sheets.Submissions.slice(1).filter(r=>r[2]!=='3')];assert.equal(assignmentGrade(missing,'','3',assignment,Date.parse('2027-01-01T23:59:59+08:00')).status,'輪用完成，今日內繳交');assert.equal(assignmentGrade(missing,'','3',assignment,Date.parse('2027-01-02T00:00:00+08:00')).status,'缺交');
+const missing=structuredClone(snapshot);missing.sheets.Submissions=[snapshot.sheets.Submissions[0],...snapshot.sheets.Submissions.slice(1).filter(r=>r[2]!=='3')];assert.equal(assignmentGrade(missing,'','3',assignment,Date.parse('2027-01-01T23:59:59+08:00')).status,'輪用完成，今日內繳交');assert.equal(assignmentGrade(missing,'','3',assignment,Date.parse('2027-01-02T00:00:00+08:00')).status,'未繳交（遲交）');
 const late=structuredClone(snapshot);late.sheets.SubmissionHistory=[['seat','assignment','firstAt'],['1',assignment,'2027-01-02T00:00:00+08:00']];assert.equal(assignmentGrade(late,'','1',assignment,now).components.completion,70);
 const seekSnap=structuredClone(snapshot);seekSnap.sheets.EquipmentTurns=[['seat','assignment','at','source','roundId']];const seekWb=createWorkbook(seekSnap);recordEquipment(seekSnap,seekWb,'',state,now,20*60000);const advanced={...seekSnap,sheets:{...seekSnap.sheets,...seekWb.changes()}},finalWb=createWorkbook(advanced);recordEquipment(advanced,finalWb,'',{...state,segments:[{seat:'1',duration:10,end:10,waived:true},{seat:'2',duration:1,end:30*60000,waived:false}]},now);assert(!finalWb.changes().EquipmentTurns?.slice(1).some(r=>r[0]==='1'));
-console.log('PASS: 60/20/10/10, multi-work mean, zero like/attendance grade impact, private grades, score bounds, peer quality/revision invalidation, per-viewer seen state, timetable-aware completion, personal midnight, late 70, no equipment penalty, and seek/waiver protection.');
+console.log('PASS: 45/20/10/20/5, multi-work mean, zero like grade impact, private grades, score bounds, peer quality/revision invalidation, per-viewer seen state, timetable-aware completion, personal midnight, late 70, no equipment penalty, and seek/waiver protection.');
+
+const week2=structuredClone(late);week2.sheets.SubmissionHistory[1][2]='2027-01-09T00:00:00+08:00';assert.equal(assignmentGrade(week2,'','1',assignment,now).components.completion,49);assert.equal(assignmentGrade(week2,'','1',assignment,now+604800000*10).components.completion,49);
+const legacy=structuredClone(snapshot),cfg=JSON.parse(legacy.sheets.Config[1][0]);cfg.academicPolicy.assignments[assignment].legacyLateAt='2026-12-28T00:00:00+08:00';cfg.academicPolicy.assignments[assignment].legacyLateSeats=['4'];legacy.sheets.Config[1][0]=JSON.stringify(cfg);let legacyRow=assignmentGrade(legacy,'','4',assignment,now);assert.equal(legacyRow.waitingEquipment,false);assert.equal(legacyRow.status,'未繳交（遲交）');assert.equal(assignmentGrade(legacy,'','5',assignment,now).waitingEquipment,true);
+const attendanceWb=createWorkbook(snapshot);recordAttendance(snapshot,attendanceWb,'',{groups:[{members:[{seat:'1',present:false},{seat:'2',present:true}]}]},Date.parse('2027-01-01T05:00:00Z'));const updated={...snapshot,sheets:{...snapshot.sheets,...attendanceWb.changes()}};assert.equal(gradebook(updated,'','1',false,now).rows[0].attendanceSessions,1);assert.equal(gradebook(updated,'','1',false,now).rows[0].components.attendanceRate,0);
+const ledger=structuredClone(snapshot);ledger.sheets['加扣分紀錄']=[['at','kind','seat','name','assignment','work','delta'],['','點名加分','2','','','',.5],['','點名扣分','2','','','',-1],['','榮譽加分','2','','','',10]];assert.equal(gradebook(ledger,'','2',false,now).rows[0].extra,-.5);assert.equal(gradebook(ledger,'','2',false,now).rows[0].total,91);
+console.log('PASS: weekly 70→49 decay freezes on submission, legacy-only late override, new-assignment equipment waiting, daily attendance overwrite, and extra ledger excludes honors.');

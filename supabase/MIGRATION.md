@@ -116,7 +116,7 @@ the latest Supabase records first, otherwise post-cutover work would be lost.
 
 Apply `sql/classroom_store.sql`, then `sql/runtime_store.sql`, then
 `sql/photo_limits.sql`, `sql/administration.sql`, `sql/cleanup_schedule.sql`,
-`sql/social.sql`, then `sql/academic.sql`
+`sql/social.sql`, then `sql/academic.sql` and `sql/academic_v2.sql`
 on a new project. Existing project migrations were applied
 and verified with the Supabase connector. No credentials are stored in this repo.
 

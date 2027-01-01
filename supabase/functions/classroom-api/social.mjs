@@ -5,14 +5,14 @@ const canonical=a=>String(a??'').trim();
 export function readConfig(snapshot,cls){try{return JSON.parse(snapshot.sheets[prefix(cls)+'Config'][1][0]);}catch{return {};}}
 export function works(snapshot,cls){return (snapshot.sheets[prefix(cls)+'Submissions']||[]).slice(1).filter(r=>r[0]).map(r=>({id:r[0],studentName:r[1],studentSeat:r[2],studentNorm:r[3],workCode:r[4],title:r[5],driveLink:r[6],createdAt:r[7],assignment:r[8]||''}));}
 export function visibility(snapshot,cls){const list=works(snapshot,cls),count=new Map();list.forEach(w=>{const k=w.studentNorm+'|'+w.assignment;count.set(k,(count.get(k)||0)+1);});return new Map((snapshot.sheets[prefix(cls)+'Visibility']||[]).slice(1).map(r=>{const w=list.find(w=>w.id===r[0]),withinLimit=w&&(count.get(w.studentNorm+'|'+w.assignment)||0)<=3;return [r[0],{visible:withinLimit||r[1]===true,deleteAfter:withinLimit?null:r[2]||null}];}));}
-export function gallery(snapshot,cls,actor=''){
+export function gallery(snapshot,cls,actor='',includeReturned=false){
  const v=visibility(snapshot,cls),likes=(snapshot.sheets[prefix(cls)+'Likes']||[]).slice(1),cfg=readConfig(snapshot,cls),revisions=(snapshot.sheets[prefix(cls)+'WorkRevisions']||[]).slice(1),seen=(snapshot.sheets[prefix(cls)+'RevisionViews']||[]).slice(1);
- return {ok:true,mode:'likes',classId:cls,className:cfg.className||cls,assignments:cfg.assignments||[],rows:works(snapshot,cls).filter(w=>String(w.studentSeat)!=='99'&&v.get(w.id)?.visible!==false).map(w=>{const list=likes.filter(r=>r[0]===w.id),r=revisions.find(r=>r[0]===w.id);return {...w,originalLink:w.driveLink,driveLink:r?r[1]:w.driveLink,revised:!!r,revisionVersion:r?.[2]||null,revisedAt:r?.[3]||null,revisionSeen:!!actor&&!!r&&seen.some(s=>s[0]===w.id&&s[1]===actor&&s[2]===r[2]),studentNorm:undefined,likes:list.length,liked:!!actor&&list.some(r=>r[1]===actor)};}).sort((a,b)=>b.likes-a.likes||String(a.createdAt).localeCompare(String(b.createdAt))||String(a.id).localeCompare(String(b.id)))};
+ return {ok:true,mode:'likes',classId:cls,className:cfg.className||cls,assignments:cfg.assignments||[],rows:works(snapshot,cls).filter(w=>String(w.studentSeat)!=='99'&&v.get(w.id)?.visible!==false&&(includeReturned||!cfg.returnedByWork?.[w.workCode])).map(w=>{const list=likes.filter(r=>r[0]===w.id),r=revisions.find(r=>r[0]===w.id);return {...w,originalLink:w.driveLink,driveLink:r?r[1]:w.driveLink,revised:!!r,revisionVersion:r?.[2]||null,revisedAt:r?.[3]||null,revisionSeen:!!actor&&!!r&&seen.some(s=>s[0]===w.id&&s[1]===actor&&s[2]===r[2]),studentNorm:undefined,returned:cfg.returnedByWork?.[w.workCode]||null,recommended:cfg.recommendedByAssignment?.[w.assignment]?.workId===w.id,likes:list.length,liked:!!actor&&list.some(r=>r[1]===actor)};}).sort((a,b)=>b.likes-a.likes||String(a.createdAt).localeCompare(String(b.createdAt))||String(a.id).localeCompare(String(b.id)))};
 }
-export function honors(snapshot,cls){const g=gallery(snapshot,cls);return {ok:true,mode:'likes',items:g.assignments.map(a=>({assignment:a,top:g.rows.filter(w=>w.assignment===a&&w.likes>=3).map(w=>({...w,rank:1+g.rows.filter(x=>x.assignment===a&&x.likes>w.likes).length}))}))};}
+export function honors(snapshot,cls){const g=gallery(snapshot,cls);return {ok:true,mode:'likes',items:g.assignments.map(a=>({assignment:a,top:g.rows.filter(w=>w.assignment===a&&!w.returned&&(w.recommended||w.likes>=3)).sort((x,y)=>Number(y.recommended)-Number(x.recommended)||y.likes-x.likes).map(w=>({...w,rank:w.recommended?1:1+g.rows.filter(x=>x.assignment===a&&!x.returned&&(x.recommended||x.likes>w.likes)).length}))}))};}
 export function writeSheet(wb,name,rows){const book=wb.services.SpreadsheetApp.getActiveSpreadsheet(),sh=book.getSheetByName(name)||book.insertSheet(name);sh.clear();if(rows.length){const n=Math.max(...rows.map(r=>r.length));sh.getRange(1,1,rows.length,n).setValues(rows.map(r=>Array.from({length:n},(_,i)=>r[i]??'')));}}
 export function socialAction(action,p,cls,snapshot,wb,actor,teacher){
- const target=String(p.galleryClass??cls),g=()=>gallery(snapshot,target,actor);
+ const target=String(p.galleryClass??cls),g=()=>gallery(snapshot,target,actor,teacher&&target===cls);
  if(action==='socialGallery')return g();
  if(action==='socialHonors')return honors(snapshot,target);
  if(action==='socialLike'){
@@ -23,6 +23,15 @@ export function socialAction(action,p,cls,snapshot,wb,actor,teacher){
   const name=prefix(target)+'Likes',old=snapshot.sheets[name]||[['workId','actor','createdAt']],rows=old.filter((r,i)=>!i||r[0]!==w.id||r[1]!==actor);
   if(p.liked)rows.push([w.id,actor,new Date().toISOString()]);
   writeSheet(wb,name,rows);return {ok:true,liked:p.liked,likes:rows.slice(1).filter(r=>r[0]===w.id).length};
+ }
+ if(action==='socialModerate'){
+  if(!teacher||target!==cls)return {ok:false,error:'unauthorized'};
+  const w=works(snapshot,cls).find(w=>w.id===p.workId);if(!w)return {ok:false,error:'no_work'};
+  const cfg=readConfig(snapshot,cls),at=new Date().toISOString();
+  if(p.mode==='recommend'){if(cfg.returnedByWork?.[w.workCode])return {ok:false,error:'returned_work'};cfg.recommendedByAssignment=cfg.recommendedByAssignment||{};if(p.enabled===false)delete cfg.recommendedByAssignment[w.assignment];else cfg.recommendedByAssignment[w.assignment]={workId:w.id,at,actor};}
+  else if(p.mode==='return'||p.mode==='restore'){if(typeof p.reason!=='string'||!p.reason.trim()||p.reason.length>1000)return {ok:false,error:'reason_required'};cfg.returnedByWork=cfg.returnedByWork||{};if(p.mode==='restore')delete cfg.returnedByWork[w.workCode];else{cfg.returnedByWork[w.workCode]={reason:p.reason.trim(),at};if(cfg.recommendedByAssignment?.[w.assignment]?.workId===w.id)delete cfg.recommendedByAssignment[w.assignment];}}
+  else return {ok:false,error:'invalid_action'};
+  writeSheet(wb,prefix(cls)+'Config',[['json'],[JSON.stringify(cfg)]]);const k=prefix(cls)+'ModerationLog',rows=snapshot.sheets[k]||[['workId','action','at','actor','reason']];writeSheet(wb,k,[...rows,[w.id,p.mode,at,actor,p.reason||'']]);return {ok:true};
  }
  if(action==='socialPortfolio'){
   const v=visibility(snapshot,cls);return {ok:true,deadline:OVERFLOW_DEADLINE,submissions:works(snapshot,cls).filter(w=>w.studentNorm===p.studentNorm).map(w=>({...w,...(v.get(w.id)||{visible:true,deleteAfter:null})}))};
