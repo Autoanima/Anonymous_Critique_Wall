@@ -20,14 +20,14 @@ export async function purgeDue(snapshot:any,services:any){
    for(let offset=0;offset<rows.length;offset+=5)await Promise.all(rows.slice(offset,offset+5).map(async(u:any)=>{await photos.remove(u.object_key);await rpc('classroom_remove_upload',{upload_id:u.id,target_class:rec.class_id});}));
    const remaining=await db('classroom_uploads?class_id=eq.'+encodeURIComponent(rec.class_id)+'&select=id&limit=1');
    if(remaining.length){more=true;await db('classroom_deleted_classes?class_id=eq.'+encodeURIComponent(rec.class_id),{lease_until:null},'PATCH');continue;}
-   if(rec.manifest.legacyCleaned){if(await rpc('classroom_finish_purge',{target_class:rec.class_id}))processed++;continue;}
+   if(rec.manifest.legacyCleaned){if(snapshot.properties?.SOCIAL_ONLY==='1')await rpc('classroom_scrub_class_likes',{target_class:rec.class_id});if(await rpc('classroom_finish_purge',{target_class:rec.class_id}))processed++;continue;}
    const ids=rec.manifest.driveIds||[],batch=ids.slice(0,40);
    const legacy=await drive('purgeClass',rec.class_id,{purgeAfter:rec.purge_after,className:rec.class_name,protectedClassIds:Object.keys(snapshot.sheets).filter(k=>k.endsWith('_Config')).map(k=>k.slice(0,-7)).filter(id=>id!==rec.class_id),driveIds:batch,preserveFolder:(rec.manifest.sharedDriveIds||[]).length>0,finish:ids.length<=40},snapshot);
    if(!legacy.ok)throw Error('legacy_cleanup_failed');
    const manifest={...rec.manifest,driveIds:ids.slice(batch.length),legacyCleaned:ids.length<=40};
    await db('classroom_deleted_classes?class_id=eq.'+encodeURIComponent(rec.class_id),{manifest,...(!manifest.legacyCleaned?{lease_until:null}:{})},'PATCH');
    if(!manifest.legacyCleaned)more=true;
-   if(manifest.legacyCleaned&&await rpc('classroom_finish_purge',{target_class:rec.class_id}))processed++;
+   if(manifest.legacyCleaned){if(snapshot.properties?.SOCIAL_ONLY==='1')await rpc('classroom_scrub_class_likes',{target_class:rec.class_id});if(await rpc('classroom_finish_purge',{target_class:rec.class_id}))processed++;}
   }catch(error){await db('classroom_deleted_classes?class_id=eq.'+encodeURIComponent(rec.class_id),{status:'failed',last_error:error instanceof Error&&error.message==='legacy_bridge_update_required'?'legacy_bridge_update_required':'cleanup_failed',lease_until:null},'PATCH');}
  }
  if(more||(await db('classroom_deleted_classes?status=eq.pending&purge_after=lte.'+encodeURIComponent(new Date().toISOString())+'&select=class_id&limit=1')).length)await rpc('classroom_enqueue_cleanup');

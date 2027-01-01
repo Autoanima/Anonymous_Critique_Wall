@@ -2,7 +2,10 @@ import {works,visibility} from './social.mjs';
 import {directory} from './administration.ts';
 export async function purgeOverflow(snapshot:any,services:any){
  const {db,rpc,drive,photos}=services;let processed=0,failed=0,more=false;
- for(const c of directory(snapshot,services.deleted||[])){
+ const classes=directory(snapshot,services.deleted||[]);
+ if(!classes.some(c=>[...visibility(snapshot,c.id).values()].some((x:any)=>!x.visible&&x.deleteAfter&&Date.parse(x.deleteAfter)<=Date.now())))return {processed,failed};
+ const lease=await rpc('classroom_claim_overflow_cleanup');if(!lease)return {processed,failed,busy:true};
+ try{for(const c of classes){
   const v=visibility(snapshot,c.id),all=works(snapshot,c.id),due=all.filter((w:any)=>{const x=v.get(w.id);return x?.visible===false&&x.deleteAfter&&Date.parse(x.deleteAfter)<=Date.now();});
   for(const w of due.slice(0,20)){
    try{
@@ -19,6 +22,7 @@ export async function purgeOverflow(snapshot:any,services:any){
   }
   if(due.length>20)more=true;
  }
+ }finally{await rpc('classroom_release_overflow_cleanup',{lease_token:lease});}
  if(more&&!failed)await rpc('classroom_enqueue_cleanup');
  return {processed,failed};
 }
