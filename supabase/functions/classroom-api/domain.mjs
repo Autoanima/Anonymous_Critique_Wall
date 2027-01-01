@@ -200,6 +200,20 @@ function equipmentElapsedMs(eq,now){
   if(!eq.pausedAt&&!eq.endedAt&&eq.resumedAt) elapsed+=eq.autoPauseEnabled===false ? Math.max(0,now-eq.resumedAt) : classElapsedMs(eq.classSchedule||defaultClassSchedule(),eq.resumedAt,now);
   return Math.min(equipmentTotalMinutes(eq)*60000,Math.max(0,elapsed));
 }
+// Read-only server evidence used by individual assignment deadlines.
+function academicEquipmentState_(now){
+  var eq=readEquipment(),elapsed=equipmentElapsedMs(eq,now),base=Number(eq.elapsedMs)||0,segments=[];
+  (eq.groups||[]).forEach(function(g){var order=presentOrderForServer(g);if(!order.length)return;var built=buildEquipSegmentsServer_(order,equipmentTotalMinutes(eq)*60000/order.length,elapsed,g.waivedSeats||[],g.waiverLog||[]);built.segments.forEach(function(s){segments.push({seat:s.seat,duration:s.duration,end:s.start+s.duration,waived:s.waived});});});
+  return {roundId:eq.startedAt||null,assignment:eq.academicAssignment||'',elapsed:elapsed,segments:segments,completedAt:function(target){
+    if(target===base&&eq.pausedAt)return Math.min(now,Number(eq.pausedAt));
+    if(target<=base||!eq.resumedAt)return NaN;
+    if(eq.autoPauseEnabled===false)return eq.resumedAt+target-base;
+    var lo=eq.resumedAt,hi=now,needed=target-base,schedule=eq.classSchedule||defaultClassSchedule();
+    if(classElapsedMs(schedule,lo,hi)<needed)return NaN;
+    while(hi-lo>1){var mid=Math.floor((lo+hi)/2);if(classElapsedMs(schedule,eq.resumedAt,mid)>=needed)hi=mid;else lo=mid;}
+    return hi;
+  }};
+}
 
 function defaultConfig() {
   return {
@@ -2977,5 +2991,6 @@ return {run(action,payload,cls=''){CURRENT_CLASS=cleanClassId(cls);if(cls&&!CURR
  config(cls=''){CURRENT_CLASS=cleanClassId(cls);return readConfig();},
  mine(norm,cls=''){CURRENT_CLASS=cleanClassId(cls);return readSubmissions().filter(s=>s.studentNorm===canonNorm(norm));},
  all(cls=''){CURRENT_CLASS=cleanClassId(cls);return readSubmissions();},
+ equipmentState(cls='',now=Date.now()){CURRENT_CLASS=cleanClassId(cls);return academicEquipmentState_(now);},
 };
 }

@@ -10,7 +10,7 @@ export async function purgeOverflow(snapshot:any,services:any){
   for(const w of due.slice(0,20)){
    try{
     const cap=await drive('capabilities',c.id,{},snapshot);if(!cap.ok||cap.overflowPurgeVersion!==1)throw Error('legacy_bridge_update_required');
-    const uploads=await db('classroom_uploads?class_id=eq.'+encodeURIComponent(c.id)+'&submission_id=eq.'+encodeURIComponent(w.id));
+    const uploads=await db('classroom_uploads?class_id=eq.'+encodeURIComponent(c.id)+'&or='+encodeURIComponent('(submission_id.eq.'+w.id+',parent_work_id.eq.'+w.id+')'));
     if(uploads.length&&!photos)throw Error('photo_storage_not_configured');
     for(const u of uploads)await photos.remove(u.object_key);
     let fileId='';try{const u=new URL(w.driveLink);if(['drive.google.com','docs.google.com'].includes(u.hostname))fileId=u.searchParams.get('id')||u.pathname.match(/\/d\/([^/]+)/)?.[1]||'';}catch{}

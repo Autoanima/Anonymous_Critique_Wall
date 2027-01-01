@@ -7,6 +7,7 @@ import { photoStore } from './photos.ts';
 import {same,schoolPassword,managementDigest,adminToken,isAdmin,directory,deletionManifest,purgeDue} from './administration.ts';
 import {socialAction,gallery as socialGallery,honors as socialHonors,writeSheet,readConfig as socialConfig,works as socialWorks,visibility as socialVisibility} from './social.mjs';
 import {purgeOverflow} from './overflow.ts';
+import {academicAction,policy as academicPolicy,publicWorks,revisions,recordSubmission,recordEquipment} from './academic.mjs';
 
 const URL_BASE=Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY=Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -104,8 +105,15 @@ Deno.serve(async(req)=>{
       if(action==='__purgeDue'){
         if(!same(req.headers.get('x-purge-key')||'',snapshot.properties.PURGE_JOB_KEY||''))return administrative({ok:false,error:'unauthorized'},403);
         const services={db,rpc,drive,deleted,photos:photoStore(snapshot.properties,()=>Promise.resolve(true))};
+        if(snapshot.properties.ACADEMIC_ENABLED==='1'){
+          for(const c of directory(snapshot,deleted))recordEquipment(snapshot,wb,c.id,domain.equipmentState(c.id));
+          if(wb.dirty()&&!await rpc('classroom_commit',{expected_revision:snapshot.revision,changed_sheets:wb.changes(),new_properties:wb.properties(),backup_label:null}))continue;
+        }
         const overflow=snapshot.properties.SOCIAL_ONLY==='1'?await purgeOverflow(snapshot,services):null;
-        return administrative({...await purgeDue(snapshot,services),overflow});
+        const result={...await purgeDue(snapshot,services),overflow};
+        const garbage=await rpc('classroom_revision_garbage');let removed=0;
+        for(const u of garbage||[]){try{if(!services.photos)break;await services.photos.remove(u.object_key);if(await rpc('classroom_release_revision',{upload_id:u.id}))removed++;}catch{}}
+        return administrative({...result,replacedPhotosRemoved:removed});
       }
       if(action==='publicClasses')return response({ok:true,classes:directory(snapshot,deleted)});
       if(action==='verifySchoolAdmin')return administrative(schoolPassword(p.passcode,snapshot)?{ok:true,adminToken:adminToken(snapshot)}:{ok:false,error:'unauthorized'});
@@ -156,6 +164,45 @@ Deno.serve(async(req)=>{
         if(!await rpc('classroom_rate_limit',{rate_key:key,max_count:20,window_seconds:600}))return response({ok:false,error:'locked'});
       }
       const socialMode=snapshot.properties.SOCIAL_ONLY==='1';
+      const academicMode=snapshot.properties.ACADEMIC_ENABLED==='1';
+      if(academicMode&&(action==='equipmentGet'||action.startsWith('equipment')||action.startsWith('academic'))){recordEquipment(snapshot,wb,cls,domain.equipmentState(cls));}
+      if(academicMode&&action.startsWith('academic')){
+        const teacher=admin||!!credential&&domain.teacher({passcode:credential},cls),student=!!p.studentNorm&&authorizeOwner(domain,snapshot,'getMySubmissions',p,cls);
+        const target=String(p.galleryClass??cls),isPublic=['academicWork','academicPolicy'].includes(action);
+        if(!isPublic&&!teacher&&!student)return response({ok:false,error:'auth'},403);
+        if(!directory(snapshot,deleted).some(c=>c.id===target))return response({ok:false,error:'no_such_class'},404);
+        if(target!==cls&&!['academicWork','academicSeen','academicPolicy'].includes(action))return response({ok:false,error:'own_class_required'},403);
+        const actor=teacher?(admin||schoolPassword(credential,snapshot)?'teacher|school':'teacher|'+cls):student?'student|'+cls+'|'+normalizeSeat(p.studentNorm.split('::')[0]):'';
+        const current={...snapshot,sheets:{...snapshot.sheets,...wb.changes()}},photos=photoStore(snapshot.properties,(a,b,egress=0)=>rpc('classroom_photo_meter',{a,b,egress}));
+        const replay=(await db('classroom_requests?id=eq.'+encodeURIComponent(requestId)))?.[0];
+        if(replay){if(replay.fingerprint!==fingerprint)return response({ok:false,error:'request_id_conflict'},409);const value={...replay.response};delete value._requestClass;return response(value);}
+        if(action==='academicPrepareRevision'){
+          const w=publicWorks(current,cls).find(w=>w.id===p.workId&&norm(w.studentNorm)===norm(p.studentNorm));
+          if(!student||teacher||!w)return response({ok:false,error:'no_work'},403);
+          if(!academicPolicy(current,cls).assignments[w.assignment]?.open)return response({ok:false,error:'assignment_not_open'},400);
+          if(!photos||p.mime!=='image/jpeg'||!Number.isInteger(p.bytes)||p.bytes<1||p.bytes>5000000)return response({ok:false,error:'invalid_photo_size'},400);
+          const previous=await rpc('classroom_revision_garbage',{target_class:cls,work_id:w.id});
+          for(const old of previous){try{await photos.remove(old.object_key);if(!await rpc('classroom_release_revision',{upload_id:old.id}))return response({ok:false,error:'photo_cleanup_pending'},503);}catch{return response({ok:false,error:'photo_cleanup_pending'},503);}}
+          const reserved=await rpc('classroom_reserve_revision',{expected_revision:snapshot.revision,upload_id:crypto.randomUUID(),target_class:cls,owner:norm(p.studentNorm),work_id:w.id,request_key:String(p.revisionRequestId||''),photo_bytes:p.bytes});
+          if(reserved.error==='busy')continue;return response(reserved);
+        }
+        let finalize=null;
+        if(action==='academicRevision'){
+          if(!/^[0-9a-f-]{36}$/.test(String(p.uploadId||'')))return response({ok:false,error:'invalid_upload'},400);
+          const u=(await db('classroom_uploads?id=eq.'+p.uploadId))?.[0];
+          if(!student||teacher||!u||u.purpose!=='revision'||u.parent_work_id!==p.workId||u.class_id!==cls||u.owner_norm!==norm(p.studentNorm)||!u.received_at||u.committed_at||Date.parse(u.expires_at)<Date.now())return response({ok:false,error:'invalid_upload'},400);
+          p.savedLink=URL_BASE+'/functions/v1/classroom-api?action=photo&id='+u.id;finalize=u.id;
+        }
+        const value=academicAction(action,{...p,studentNorm:target===cls&&student?p.studentNorm:undefined},target,current,wb,actor,teacher&&target===cls);
+        if(!value)return response({ok:false,error:'unknown_action'},400);
+        if(value.ok===false)return response(value,400);
+        if(!wb.dirty())return response(value);
+        if(await rpc('classroom_commit_request',{expected_revision:snapshot.revision,changed_sheets:wb.changes(),new_properties:wb.properties(),backup_label:null,request_id:requestId,fingerprint,result:{...value,_requestClass:cls},finalize_upload:finalize})){
+          if(action==='academicRevision'&&photos){const old=revisions(current,cls).get(p.workId);if(old?.version){try{const u=(await db('classroom_uploads?id=eq.'+old.version))?.[0];if(u?.purpose==='revision'){await photos.remove(u.object_key);await rpc('classroom_release_revision',{upload_id:u.id});}}catch{}}}
+          return response(value);
+        }
+        continue;
+      }
       if(socialMode&&action==='deleteSubmission'&&[...socialVisibility(snapshot,cls).values()].some((x:any)=>!x.visible&&x.deleteAfter&&Date.parse(x.deleteAfter)<=Date.now()))return response({ok:false,error:'cleanup_in_progress',message:'超額作品正在清理，請稍後再刪除作品。'},409);
       if(socialMode&&['addReview','getNextWork','teacherSetRubricScore','teacherSetBonus','teacherRegisterAwards','teacherFlagReviews','teacherAllReviews','teacherWorkReviews','teacherResetPeerReviews','teacherUpdateConfig'].includes(action))return response({ok:false,error:'ratings_retired',message:'已改為公開作者與按讚；舊評分已取消。'});
       if(socialMode&&action==='getMyReviewProgress')return response({ok:true,mode:'likes',progress:{},required:0});
@@ -179,9 +226,13 @@ Deno.serve(async(req)=>{
         if(action==='socialSettings'){
           if(!teacher)return response({ok:false,error:'unauthorized'},403);
           if(typeof p.className!=='string'||!Array.isArray(p.assignments)||!p.assignments.length||p.assignments.length>100||p.assignments.some((a:any)=>typeof a!=='string'||!a.trim()||a.length>100)||new Set(p.assignments).size!==p.assignments.length)return response({ok:false,error:'invalid_assignments'},400);
-          const previous=socialConfig(snapshot,cls),saved=domain.run('teacherUpdateConfig',{...previous,...p,passcode:credential,criteria:[{key:'overall',label:'internal compatibility'}],assignmentCriteria:{}},cls);
+          const previous=socialConfig(snapshot,cls);
+          if(academicMode&&(previous.assignments||[]).some((a:string)=>!p.assignments.includes(a)&&socialWorks(snapshot,cls).some(w=>w.assignment===a)))return response({ok:false,error:'assignment_has_work',message:'已有作品的作業名稱請保留，避免成績對應遺失。'},400);
+          const saved=domain.run('teacherUpdateConfig',{...previous,...p,passcode:credential,criteria:[{key:'overall',label:'internal compatibility'}],assignmentCriteria:{}},cls);
           if(!saved.ok)return response(saved,400);
           const cfg=JSON.parse(wb.services.SpreadsheetApp.getActiveSpreadsheet().getSheetByName((cls?cls+'_':'')+'Config').getRange(2,1).getValue());cfg.criteria=[];cfg.assignmentCriteria={};cfg.criteriaArchive={};cfg.socialOnly=true;
+          cfg.academicPolicy=previous.academicPolicy||{};
+          cfg.academicPolicy.assignments=Object.fromEntries(p.assignments.map((a:string)=>[a,previous.academicPolicy?.assignments?.[a]||{open:true,openAt:new Date().toISOString()}]));
           writeSheet(wb,(cls?cls+'_':'')+'Config',[['json'],[JSON.stringify(cfg)]]);value={ok:true};
         }else value=socialAction(action,p,cls,snapshot,wb,actor,teacher);
         if(!value)return response({ok:false,error:'unknown_action'},400);
@@ -195,8 +246,9 @@ Deno.serve(async(req)=>{
         const id=url.searchParams.get('id')||'';
         if(!/^[0-9a-f-]{36}$/.test(id))return response({ok:false,error:'no_photo'},404);
         const upload=(await db('classroom_uploads?id=eq.'+id))?.[0];
-        if(!photos||!upload?.committed_at||deleted.some((r:any)=>r.class_id===upload.class_id)||!domain.all(upload.class_id).some((s:any)=>s.driveLink?.includes('id='+id)))return response({ok:false,error:'no_photo'},404);
-        const hidden=socialMode&&socialVisibility(snapshot,upload.class_id).get(upload.submission_id)?.visible===false;
+        const referenced=upload&&(upload.purpose==='revision'?domain.all(upload.class_id).some((s:any)=>s.id===upload.parent_work_id)&&[...revisions(snapshot,upload.class_id).values()].some(r=>r.version===id):domain.all(upload.class_id).some((s:any)=>s.driveLink?.includes('id='+id)));
+        if(!photos||!upload?.committed_at||deleted.some((r:any)=>r.class_id===upload.class_id)||!referenced)return response({ok:false,error:'no_photo'},404);
+        const hidden=socialMode&&socialVisibility(snapshot,upload.class_id).get(upload.purpose==='revision'?upload.parent_work_id:upload.submission_id)?.visible===false;
         if(hidden&&!admin&&!(cls===upload.class_id&&authorizeOwner(domain,snapshot,'getMySubmissions',p,cls)&&norm(p.studentNorm)===upload.owner_norm)&&!domain.teacher({passcode:credential},upload.class_id))return response({ok:false,error:'no_photo'},404);
         const image=await photos.read(upload.object_key,upload.bytes);
         const headers:any={...cors,'Content-Type':'image/jpeg','Cache-Control':'private,max-age=3600'};
@@ -210,6 +262,7 @@ Deno.serve(async(req)=>{
         if(p.mime!=='image/jpeg'||!Number.isInteger(p.bytes)||p.bytes<1||p.bytes>5_000_000)return response({ok:false,error:'invalid_photo_size'},400);
         if(typeof p.assignment!=='string'||!p.assignment.trim()||typeof p.submissionId!=='string'||!/^s_[A-Za-z0-9_-]+$/.test(p.submissionId))return response({ok:false,error:'invalid_upload'},400);
         const assignment=canonicalAssignment(p.assignment);
+        if(academicMode&&!academicPolicy(snapshot,cls).assignments[assignment]?.open)return response({ok:false,error:'assignment_not_open'},400);
         if(!domain.config(cls).assignments.some((a:any)=>canonicalAssignment(a)===assignment))return response({ok:false,error:'invalid_assignment'},400);
         const existingCount=domain.mine(p.studentNorm,cls).filter((s:any)=>canonicalAssignment(s.assignment)===assignment).length;
         const reserved=await rpc('classroom_reserve_upload',{expected_revision:snapshot.revision,upload_id:crypto.randomUUID(),target_class:cls,owner:norm(p.studentNorm),target_assignment:assignment,submission:p.submissionId,photo_bytes:p.bytes,existing_count:existingCount});
@@ -230,7 +283,8 @@ Deno.serve(async(req)=>{
       }
       if(bridgeActions.has(action)){
         if(action==='downloadBundle'){
-          const mine=domain.mine(p.studentNorm,cls);
+          const mine=domain.mine(p.studentNorm,cls),rev=revisions(snapshot,cls);
+          mine.slice().forEach((w:any)=>{const r=rev.get(w.id);if(r)mine.push({...w,id:w.id+'_revision',title:(w.title||'作品')+' 修改版',driveLink:r.driveLink});});
           return response(await drive('download',cls,{studentName:p.studentName,submissions:mine},snapshot));
         }
         if(!domain.teacher(p,cls))return response({ok:false,error:'unauthorized'});
@@ -249,10 +303,12 @@ Deno.serve(async(req)=>{
         if(!existing){
           if(!/^[0-9a-f-]{36}$/.test(String(p.uploadId||'')))return response({ok:false,error:'photo_required'},400);
           const upload=(await db('classroom_uploads?id=eq.'+p.uploadId))?.[0];
-          if(!photos||!upload||upload.class_id!==cls||upload.owner_norm!==norm(p.studentNorm)||upload.submission_id!==p.id||upload.assignment!==canonicalAssignment(p.assignment)||upload.committed_at||Date.parse(upload.expires_at)<Date.now())return response({ok:false,error:'invalid_upload'},400);
+          if(!photos||!upload||upload.purpose!=='submission'||upload.class_id!==cls||upload.owner_norm!==norm(p.studentNorm)||upload.submission_id!==p.id||upload.assignment!==canonicalAssignment(p.assignment)||upload.committed_at||Date.parse(upload.expires_at)<Date.now())return response({ok:false,error:'invalid_upload'},400);
+          if(academicMode&&!academicPolicy(snapshot,cls).assignments[canonicalAssignment(p.assignment)]?.open)return response({ok:false,error:'assignment_not_open'},400);
           if(!upload.received_at)return response({ok:false,error:'photo_upload_incomplete'},400);
           if(domain.mine(p.studentNorm,cls).filter((s:any)=>canonicalAssignment(s.assignment)===canonicalAssignment(p.assignment)).length>=3)return response({ok:false,error:'assignment_photo_limit'});
           photoDone=true;
+          p.createdAt=Date.now();
           p.savedLink=URL_BASE+'/functions/v1/classroom-api?action=photo&id='+p.uploadId;
         }else p.savedLink=existing.driveLink;
         delete p.driveLink;delete p.skipImage;
@@ -262,9 +318,17 @@ Deno.serve(async(req)=>{
       const rawResult=runtime.run(action,p,cls);
       if(action==='teacherUpdateConfig'&&cls===''&&rawResult.ok&&typeof p.teacherPasscode==='string')wb.properties().SCHOOL_ADMIN_DIGEST=managementDigest(p.teacherPasscode,snapshot);
       const result=action==='addSubmission'&&rawResult.workCode?{ok:true,...rawResult}:rawResult;
+      if(academicMode&&result.ok!==false){
+        const effective={...snapshot,sheets:{...snapshot.sheets,...wb.changes()}};
+        if(action==='addSubmission'){const w=runtime.all(cls).find((w:any)=>w.id===p.id);if(w)recordSubmission(effective,wb,cls,w);}
+        if(action==='deleteSubmission'&&result.ok){
+          for(const name of ['WorkRevisions','WorkGrades','RevisionViews']){const key=(cls?cls+'_':'')+name,rows=effective.sheets[key];if(rows)writeSheet(wb,key,rows.filter((r:any,i:number)=>!i||r[0]!==p.id));}
+        }
+        if(action.startsWith('equipment'))recordEquipment(effective,wb,cls,runtime.equipmentState(cls),Date.now(),action==='equipmentSeek'?Number(p.minutes)*60000:null);
+      }
       if(socialMode&&action==='createClass'&&result.ok){
         const key=String(p.classId)+'_Config',book=wb.services.SpreadsheetApp.getActiveSpreadsheet(),sh=book.getSheetByName(key);
-        if(sh){const cfg=JSON.parse(sh.getRange(2,1).getValue());cfg.criteria=[];cfg.assignmentCriteria={};cfg.criteriaArchive={};cfg.socialOnly=true;cfg.reviewsPerStudent=0;cfg.gradeSource='unconfigured';sh.getRange(2,1).setValue(JSON.stringify(cfg));}
+        if(sh){const cfg=JSON.parse(sh.getRange(2,1).getValue());cfg.criteria=[];cfg.assignmentCriteria={};cfg.criteriaArchive={};cfg.socialOnly=true;cfg.reviewsPerStudent=0;cfg.gradeSource='unconfigured';if(academicMode)cfg.academicPolicy={assignments:Object.fromEntries((cfg.assignments||[]).map((a:string)=>[a,{open:true,openAt:new Date().toISOString()}]))};sh.getRange(2,1).setValue(JSON.stringify(cfg));}
       }
       if(action==='exportReportsToSheet'&&result.ok){const reportSheets=Object.fromEntries(Object.entries(wb.changes()).filter(([name])=>['評分未達標名單','作業繳交狀況','評分總表','加分彙整','評分進度','器材輪借報表','器材放棄紀錄'].some(r=>name===(cls?cls+'_':'')+r)));await drive('reports',cls,{sheets:reportSheets},snapshot);}
       if(!wb.dirty())return response(result);

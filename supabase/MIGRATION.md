@@ -60,8 +60,9 @@ No reusable R2 URLs or credentials are given to browsers. The gateway validates
 size and JPEG signature, writes the photo bytes to R2, and saves only metadata in
 Postgres. Reads are proxied and metered; the bucket cannot be listed publicly.
 
-Each student can keep at most three photos per assignment (old excess photos are
-preserved; the student must choose what to delete before adding another). The
+Each student can keep at most three works per assignment, each with its original
+and latest revision photo. Excess legacy works remain hidden pending the configured
+cleanup date. Both originals and revisions count toward storage limits. The
 backend reserves slots and bytes atomically, including pending concurrent uploads.
 The final metadata commit checks the limit again under the revision transaction.
 
@@ -114,13 +115,19 @@ the latest Supabase records first, otherwise post-cutover work would be lost.
 ## Schema recreation
 
 Apply `sql/classroom_store.sql`, then `sql/runtime_store.sql`, then
-`sql/photo_limits.sql`, `sql/administration.sql`, then `sql/cleanup_schedule.sql`
+`sql/photo_limits.sql`, `sql/administration.sql`, `sql/cleanup_schedule.sql`,
+`sql/social.sql`, then `sql/academic.sql`
 on a new project. Existing project migrations were applied
 and verified with the Supabase connector. No credentials are stored in this repo.
 
 ## Verification
 
+Academic grading and personal equipment deadlines are described in
+[`ACADEMIC.md`](../ACADEMIC.md). The Edge deployment must include `academic.mjs`
+alongside the existing seven gateway files. Rebuild `domain.mjs` after GAS edits.
+
 ```sh
+node tests/academic.test.mjs
 node tests/learning.test.cjs
 node tests/camera-exif.test.cjs
 node tests/supabase-runtime.test.mjs

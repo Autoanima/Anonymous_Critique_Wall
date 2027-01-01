@@ -33,6 +33,6 @@
       if(!result.ok)throw Error(message(result.error)||'作品未儲存');
     }catch(e){errors.set(payload.id,e instanceof Error?e.message:String(e));}
   }
-  function message(code){return ({assignment_photo_limit:'每人每個作業最多 3 張照片。請先自行選擇並刪除不保留的照片，再上傳。',photo_quota_reached:'照片用量已接近免費額度，已自動停止上傳。請聯絡老師。',photo_storage_not_configured:'照片儲存尚未啟用，請稍後再試。',photo_upload_incomplete:'照片上傳尚未完成，請重試。'})[code]||code;}
+  function message(code){return ({assignment_photo_limit:'每人每個作業最多 3 件作品。每件可另附一張最新修改圖；新增作品前請先刪除不保留的作品。',assignment_not_open:'這份作業尚未開放拍攝與繳交。',photo_quota_reached:'照片用量已接近免費額度，已自動停止上傳。請聯絡老師。',photo_storage_not_configured:'照片儲存尚未啟用，請稍後再試。',photo_upload_incomplete:'照片上傳尚未完成，請重試。'})[code]||code;}
   root.ClassroomBackend={endpoint,request,upload,error:id=>errors.get(id)};
 })(window);
