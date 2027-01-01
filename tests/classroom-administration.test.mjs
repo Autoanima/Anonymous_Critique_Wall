@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';import vm from 'node:vm';
+import {createWorkbook} from '../supabase/functions/classroom-api/workbook.mjs';
+import {createDomain} from '../supabase/functions/classroom-api/domain.mjs';
+import {directory,schoolPassword,adminToken,isAdmin,deletionManifest} from '../supabase/functions/classroom-api/administration.ts';
+import {createHmac} from 'node:crypto';
+let state={properties:{AUTH_PEPPER:'fixture'},sheets:{}};
+function call(action,payload={},cls=''){const wb=createWorkbook(state),d=createDomain(wb.services,{backup:()=>{}}),result=d.run(action,payload,cls);state={properties:wb.properties(),sheets:Object.fromEntries(wb.services.SpreadsheetApp.getActiveSpreadsheet().getSheets().map(s=>[s.getName(),s.getDataRange().getValues()]))};return result;}
+call('home');let cfg=JSON.parse(state.sheets.Config[1][0]);cfg.teacherPasscode='root-fixture';state.sheets.Config[1][0]=JSON.stringify(cfg);
+const groups=[{name:'A',members:[{seat:'1',name:'甲同學'},{seat:'2',name:'乙同學'}]}],accounts=[{seat:'1',pwHash:'a'.repeat(64)},{seat:'2',pwHash:'b'.repeat(64)}];
+assert(call('createClass',{passcode:'root-fixture',classId:'甲',className:'甲班',newPasscode:'class-fixture',rosterGroups:groups,rosterAccounts:accounts,rosterClass:'甲班'}).ok);
+const first=call('login',{seat:'1',pwHash:'a'.repeat(64)},'甲');assert(first.ok);
+assert.equal(call('accountStatus',{seat:'1'},'甲').registrationAllowed,false);
+assert.equal(call('register',{seat:'3',pwHash:'c'.repeat(64)},'甲').error,'registration_disabled');
+let r=call('teacherImportRosterAccounts',{passcode:'class-fixture',groups,accounts:accounts.map(a=>({...a,pwHash:'c'.repeat(64)})),rosterClass:'甲班',replacePasswords:false},'甲');assert.equal(r.kept,2);assert(call('login',{seat:'1',pwHash:'a'.repeat(64)},'甲').ok);
+r=call('teacherImportRosterAccounts',{passcode:'class-fixture',groups,accounts:accounts.map(a=>({...a,pwHash:'c'.repeat(64)})),rosterClass:'甲班',replacePasswords:true},'甲');assert.equal(r.changed,2);assert.equal(call('login',{seat:'1',pwHash:'a'.repeat(64)},'甲').error,'bad_password');assert(call('login',{seat:'1',pwHash:'c'.repeat(64)},'甲').ok);
+assert(call('resetPassword',{passcode:'class-fixture',seat:'1'},'甲').ok);assert.equal(call('accountStatus',{seat:'1'},'甲').registrationAllowed,true);assert(call('register',{seat:'1',pwHash:'d'.repeat(64)},'甲').ok);assert.equal(call('accountStatus',{seat:'1'},'甲').registrationAllowed,false);
+assert.equal(call('createClass',{passcode:'root-fixture',classId:'壞',newPasscode:'fixture',rosterGroups:groups,rosterAccounts:[{seat:'1',pwHash:'no'}]}).error,'invalid_roster_accounts');assert(!state.sheets['壞_Config']);
+state.properties.SCHOOL_ADMIN_DIGEST=createHmac('sha256','fixture').update('school-admin|root-fixture').digest('hex');assert(schoolPassword('root-fixture',state));assert(!schoolPassword('wrong',state));const token=adminToken(state);assert(isAdmin(token,state));assert(!isAdmin(token+'x',state));assert(!isAdmin('1.x',state));
+assert(!JSON.stringify(directory(state)).includes('class-fixture'));assert(!directory(state,[{class_id:'甲'}]).some(c=>c.id==='甲'));
+const wb=createWorkbook({properties:state.properties,sheets:{}}),bootstrap=createDomain(wb.services,{admin:true,backup:()=>{}});assert(bootstrap.run('createClass',{managementBootstrap:true,classId:'新',className:'新班',newPasscode:'new-fixture'},'').ok);assert(!wb.changes().Config);
+const ctx=vm.createContext({});vm.runInContext(fs.readFileSync('classroom-portal.js','utf8'),ctx);const p=ctx.ClassroomPortal;const input='班級,座號,姓名,密碼,組別\r\n甲班,01,"甲,同學",001234,A\r\n';let parsed=p.parseRows(p.csv(input));assert.equal(parsed.students[0].seat,'1');assert.equal(parsed.students[0].name,'甲,同學');assert.equal(parsed.students[0].password,'001234');assert.throws(()=>p.parseRows(p.csv(input+'乙班,2,乙,abcd,A\r\n')));assert.throws(()=>p.parseRows(p.csv(input+'甲班,1,乙,abcd,A\r\n')));assert.equal(p.initialClass({explicit:false,defaultClass:'甲',lastClass:'乙'}),'甲');assert.equal(p.initialClass({explicit:true,query:'乙',defaultClass:'甲'}),'乙');assert.equal(p.initialClass({explicit:false,defaultClass:'',lastClass:'乙'}),'');
+console.log('PASS: isolated class passwords, import/preserve/overwrite/reset, rejected partial imports, private directory, management tokens, no-class bootstrap, CSV validation and default-class precedence.');

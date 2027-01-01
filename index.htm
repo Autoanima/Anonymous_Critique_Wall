@@ -526,6 +526,7 @@ a.navbtn{text-decoration:none;text-align:center;display:inline-block;}
 .score-pending{color:#815000;background:#ffedb5;}.score-earned{color:#116139;background:#d6f5e3;}.score-deduction{color:#9a2525;background:#ffe0e0;}
 @media(min-width:700px){.topbar-teacher .teacher-nav{grid-template-columns:repeat(10,minmax(0,1fr));}}
 @media(orientation:landscape) and (max-height:520px){.shell-teacher{padding-left:max(12px,env(safe-area-inset-left));padding-right:max(12px,env(safe-area-inset-right));}.topbar-teacher>.tabs.teacher-nav{flex:none;width:100%;}.shell-teacher .content{gap:6px;}.learning-heading .screen-title{font-size:1.1rem;}}
+.portal-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0}.portal-bar label{display:flex;align-items:center;gap:8px;flex:1;min-width:160px}.portal-bar select{flex:1;min-width:0}.portal-small{padding:7px 10px;min-height:40px;font-size:.85rem}.portal-entry h1{font-size:1.35rem;margin:0 0 8px}.portal-entry .cta-row{flex-wrap:wrap}.portal-usage{padding:10px 14px!important;margin-bottom:12px}.portal-usage-title,.portal-metric>div{display:flex;gap:8px;justify-content:space-between;align-items:center;flex-wrap:wrap}.portal-status{font-size:.88rem;margin:5px 0}.portal-warning{border-color:var(--warn)!important}.portal-warning .portal-status{color:var(--warn);font-weight:700}.portal-metric{padding:12px 0;border-bottom:1px solid var(--line)}.portal-metric progress{width:100%;height:10px;accent-color:var(--good)}.portal-metric small{opacity:.8}.portal-danger{background:#842d36!important;color:#fff!important;border-color:#b94c57!important}.portal-dialog{width:min(650px,calc(100vw - 24px));max-height:90dvh;overflow:auto}.portal-dialog form{display:grid;gap:12px}.portal-dialog .cta-row{flex-wrap:wrap}.portal-form-error{color:#ffb3b9}.portal-roster-preview,.portal-deleted-row{padding:12px;border:1px solid var(--line);border-radius:10px;overflow-wrap:anywhere}.portal-roster-preview:empty{display:none}.portal-deleted-row{margin:10px 0}.portal-dialog input[type=file]{max-width:100%}.portal-usage details>summary{font-size:.85rem;cursor:pointer}.portal-usage .hint{font-size:.78rem}
 </style>
 </head>
 <body>
@@ -534,6 +535,7 @@ a.navbtn{text-decoration:none;text-align:center;display:inline-block;}
 <script src="camera-exif.js"></script>
 <script src="migration-config.js"></script>
 <script src="supabase-client.js"></script>
+<script src="classroom-portal.js"></script>
 <script>
 (function(){
 'use strict';
@@ -585,7 +587,7 @@ function getApiUrl(){
       var saved = false;
       try{
         localStorage.setItem('crit.apiUrl', fromQuery);
-        localStorage.setItem('crit.cls', params.get('cls') || ''); // 學生連結帶 &cls=班級代號；沒帶就是原本的那一班
+        if(params.has('cls'))localStorage.setItem('crit.cls', params.get('cls') || '');
         saved = localStorage.getItem('crit.apiUrl') === fromQuery;
       }catch(e){}
       if(!saved){ memApi = fromQuery; memCls = params.get('cls') || ''; } // 存不起來：這次先連得上（網址本來就留在網址列，重新整理也還在）
@@ -597,11 +599,13 @@ function getApiUrl(){
       history.replaceState({}, '', location.pathname + (params.toString() ? '?' + params.toString() : ''));
     }
   }catch(e){}
-  try{ return localStorage.getItem('crit.apiUrl') || memApi; }catch(e){ return memApi; }
+  var fallback=window.CLASSROOM_MIGRATION&&CLASSROOM_MIGRATION.enabled?CLASSROOM_MIGRATION.legacy:'';
+  try{ return localStorage.getItem('crit.apiUrl') || memApi || fallback; }catch(e){ return memApi || fallback; }
 }
 var apiUrl = getApiUrl();
 // 班級代號：同一個後端可以有好幾個班（見 Code.gs 的多班級），空字串＝原本的那一班。這支裝置目前連的是哪一班。
 var clsId = (function(){ try{ return localStorage.getItem('crit.cls') || memCls; }catch(e){ return memCls; } })();
+try{var initialParams=new URLSearchParams(location.search),savedDefault=localStorage.getItem('crit.defaultClass@'+apiUrl);clsId=ClassroomPortal.initialClass({explicit:initialParams.has('cls'),query:initialParams.get('cls')||'',defaultClass:savedDefault===null?null:JSON.parse(savedDefault).id,lastClass:clsId});localStorage.setItem('crit.cls',clsId);}catch(e){}
 /**
  * 網址列永遠保持「網頁網址＋?api=資料庫網址＋&cls=班級代號」的完整樣子。
  * 原因：iPhone「加入主畫面」記的是加入當下的網址，而主畫面圖示有自己獨立的儲存空間——
@@ -892,6 +896,7 @@ function teacherAuthPasscode(){
       return saved.p;
     }
   }catch(e){}
+  if(portal&&portal.adminAuthorized())return '__school_admin__';
   return '';
 }
 function setTeacherAuthPasscode(p){
@@ -926,8 +931,9 @@ function apiGet(action, payload){
   var backend=window.ClassroomBackend&&ClassroomBackend.endpoint(apiUrl);
   if(backend){
     payload=payload||{};
+    if(portal&&(payload.passcode||payload.teacherPass)&&portal.adminAuthorized())payload.adminToken=portal.adminToken();
     if(action==='equipmentReportReturned'||action==='equipmentWaive'){payload.studentNorm=identityNorm();payload.token=getToken();payload.teacherPass=teacherAuthPasscode();}
-    return ClassroomBackend.request(backend,action||'home',payload,clsId).then(function(json){if(json&&json.error==='auth'){handleAuthFailure();throw Error('請重新登入');}if(json&&Array.isArray(json.assignments))assignmentsList=json.assignments;return json;});
+    return ClassroomBackend.request(backend,action||'home',payload,clsId).then(function(json){if(json&&json.error==='unauthorized'&&payload.adminToken&&portal)portal.clearAdmin();if(json&&json.error==='auth'){handleAuthFailure();throw Error('請重新登入');}if(json&&Array.isArray(json.assignments))assignmentsList=json.assignments;return json;});
   }
   var qs = 'action=' + encodeURIComponent(action || 'home');
   if(clsId) qs += '&cls=' + encodeURIComponent(clsId);
@@ -1201,9 +1207,9 @@ function identitySectionHtml(){
       '<div class="card form">' +
         '<h2 class="screen-title" style="font-size:1.05rem">'+escapeHtml(loginStep.seat)+'號 '+escapeHtml(loginStep.name)+'</h2>' +
         (reg
-          ? '<p class="hint">第一次登入，請設定一組密碼。<strong>建議使用身分證字號</strong>（例如 A123456789），英文字母大小寫、全形半形都可以。之後換手機或電腦登入，就輸入這組密碼。</p>' +
+          ? '<p class="hint">第一次登入，請設定一組密碼。請使用老師提供的初始密碼；若老師允許自行設定，請設定至少 4 個字的密碼。之後換手機或電腦登入，就輸入這組密碼。</p>' +
             '<p class="hint">你輸入的密碼會先在你的手機上轉成一串亂碼才送出，老師和系統都看不到原本的內容。忘記密碼請找老師重設。</p>'
-          : '<p class="hint">請輸入你的密碼（身分證字號，英文字母大小寫、全形半形都可以）。忘記密碼請找老師重設。</p>') +
+          : '<p class="hint">請輸入老師提供或你已設定的密碼。忘記密碼請找老師重設。</p>') +
         '<label class="field"><span>'+(reg?'設定密碼':'密碼')+'</span><input required id="id_pw" type="password" autocomplete="off" autocapitalize="characters"></label>' +
         (reg ? '<label class="field"><span>再輸入一次</span><input required id="id_pw2" type="password" autocomplete="off" autocapitalize="characters"></label>' : '') +
         (loginStep.error ? '<p class="hint" style="color:var(--warn)">'+escapeHtml(loginStep.error)+'</p>' : '') +
@@ -1500,7 +1506,7 @@ function handleHomeConnect(){
 function screenHome(){
   // 首頁只留身分設定；原本的標題、說明文字、統計數字和使用步驟已經拿掉。
   var setupHint = !apiUrl ? '<div class="card"><p class="hint">尚未連接資料庫。</p></div>' + homeConnectBoxHtml() + envHintHtml() : '';
-  return identitySectionHtml() + quickIdentitySwitcherHtml() + honorsHtml() + setupHint;
+  return (portal?portal.homeHtml():'')+(portal&&!portal.hasSelected()?'':identitySectionHtml() + quickIdentitySwitcherHtml() + honorsHtml()) + setupHint;
 }
 
 function assignmentSelectHtml(id, includeAll, selected){
@@ -3292,7 +3298,7 @@ function readFileAsTextSmart(file){
     return utf8.replace(/^﻿/, '');
   });
 }
-var XLSX_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+var XLSX_CDN = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
 /** 要讀 Excel 檔才會載入讀取工具（平常不載入，不拖慢網頁）。 */
 function loadExcelReader(){
   return new Promise(function(resolve, reject){
@@ -3761,6 +3767,7 @@ function screenTeacher(){
       resetGuardHtml(cfg) +
     '</details>';
 
+  if(window.ClassroomBackend&&ClassroomBackend.endpoint(apiUrl))dangerZoneHtml='';
   var autoRefreshOn = localStorage.getItem('crit.teacherAutoRefresh')==='1';
   function h2(text){ return '<h2 class="screen-title" style="font-size:1.1rem">'+text+'</h2>'; }
 
@@ -3850,7 +3857,7 @@ function navHtml(role){
   if(role==='teacher'){
     // 這排跳轉連結放在 <header> 裡面、跟品牌列一起，是為了讓它跟頂端列一樣
     // 是 sticky 的——往下滑頁面時會一直貼在最上面，不用滑回頂端才能點。
-    return '<header class="topbar topbar-teacher">' +
+    return '<header class="topbar topbar-teacher">' + (portal?portal.barHtml():'')+
       '<div class="teacher-timer">' +
         '<span id="equipDurationQuickSlot">'+equipDurationQuickHtml(equipmentData)+'</span>' +
         '<span id="equipAutoPauseSlot">'+equipAutoPauseButtonHtml(equipmentData)+'</span>' +
@@ -3867,7 +3874,7 @@ function navHtml(role){
   // 外觀完全不變；學生的裝置沒登入過教師模式，這個標題就只是文字。
   var teacherCanReturn = !!teacherAuthPasscode();
   var brandHtml = '<div class="brand"'+(teacherCanReturn ? ' data-nav="teacher" role="button" style="cursor:pointer;-webkit-tap-highlight-color:transparent;user-select:none"' : '')+'><span class="brand-mark">&#9686;</span>'+escapeHtml(TITLE)+(classNameText() ? '<span class="brand-class">· '+escapeHtml(classNameText())+'</span>' : '')+'</div>';
-  return '<header class="topbar"><div class="topbar-top">'+brandHtml+identityBadgeHtml()+'</div><nav class="tabs">'+btn('home','首頁')+btn('submit','交作品')+btn('review','評分')+btn('gallery','作品牆')+btn('equipment','借器材')+btn('equipmentGroup','分組器材使用')+btn('learning','我的成績')+'</nav><div id="equipMiniBarSlot">'+equipMiniBarHtml()+'</div></header>';
+  return '<header class="topbar"><div class="topbar-top">'+brandHtml+identityBadgeHtml()+'</div>'+(portal?portal.barHtml():'')+'<nav class="tabs">'+btn('home','首頁')+btn('submit','交作品')+btn('review','評分')+btn('gallery','作品牆')+btn('equipment','借器材')+btn('equipmentGroup','分組器材使用')+btn('learning','我的成績')+'</nav><div id="equipMiniBarSlot">'+equipMiniBarHtml()+'</div></header>';
 }
 
 function render(){
@@ -3879,7 +3886,7 @@ function render(){
     '<div class="shell'+(role==='teacher' ? ' shell-teacher' : '')+'">' +
       navHtml(role) +
       (toast ? '<div class="toast toast-'+escapeAttr(toast.kind)+'">'+escapeHtml(toast.text)+'</div>' : '') +
-      '<main class="content" id="mainSlot">' + screenHtml(role) + '</main>' +
+      '<main class="content" id="mainSlot">' + (role==='teacher'&&teacherAuthPasscode()&&portal?portal.teacherHtml(teacherTab==='settings'):'')+screenHtml(role) + '</main>' +
       (role==='teacher'
         ? '<footer class="footer"><button class="footer-link" data-nav="home">離開教師模式</button><button class="footer-link" id="forceReloadBtn">強制重新整理</button></footer>'
         : '<footer class="footer"><button class="footer-link" data-nav="teacher">教師專區</button><button class="footer-link" data-nav="connect">連接設定</button><button class="footer-link" id="forceReloadBtn">強制重新整理</button></footer>') +
@@ -3960,6 +3967,7 @@ function loadTeacherView(){
   assignmentCriteriaDrafts={};
   if(!apiUrl){ setToast('error','請先到「連接設定」貼上資料庫網址。'); setRole('connect'); render(); return; }
   var pass = teacherAuthPasscode();
+  if(!pass&&portal){portal.loginTeacher().catch(function(e){setRole('home');setToast('error',e.message);render();});return;}
   if(!pass){
     var input = prompt('請輸入教師密語：');
     if(input===null){ setRole('home'); render(); return; }
@@ -3976,6 +3984,7 @@ function loadTeacherView(){
       return;
     }
     teacherView = res;
+    if(portal){portal.adoptTeacher(pass);portal.refreshUsage(true);}
     render();
     loadHonors();
     if(!equipmentData) loadEquipment(); else ensureEquipmentTicking();
@@ -4355,6 +4364,7 @@ function classManagerHtml(){
       (isCur ? '' : '<button type="button" class="btn btn-accent" data-switch-class="'+escapeAttr(c.id)+'" style="flex:none">切換到這班</button>') +
     '</div>';
   }).join('');
+  if(window.ClassroomBackend&&ClassroomBackend.endpoint(apiUrl))return '<div class="card config-card"><h2 class="screen-title" style="font-size:1rem">班級管理</h2>'+rows+'<button type="button" class="btn btn-primary" data-portal-action="create">新增班級並匯入名單密碼</button></div>';
   return '<div class="card config-card">' +
     '<h2 class="screen-title" style="font-size:1rem">班級管理</h2>' +
     '<p class="hint">這個資料庫裡的所有班級。每個班的作品、評分、名單、密碼、教師密語都完全分開，新增班級不用再複製試算表。</p>' +
@@ -4691,6 +4701,7 @@ function attachHandlers(){
             return;
           }
           loginStep = { rawSeat: member.seat, seat: cleanSeat(member.seat), name: rosterName, mode: res.exists ? 'login' : 'register', error: '' };
+          if(!res.exists&&res.registrationAllowed===false){alert('老師尚未建立這個座號的密碼，請聯絡老師確認名單。');loginStep=null;return;}
           render();
         }).catch(function(err){ alert('連線失敗：'+err.message+'，請檢查網路後再試一次。'); });
         return;
@@ -4947,7 +4958,7 @@ function attachHandlers(){
 function init(){
   if(!apiUrl){ setRole('connect'); render(); return; }
   var role = getRole();
-  if(role==='connect') role = 'home';
+  if(role==='connect'||role==='teacher'&&!teacherAuthPasscode()||role!=='teacher'&&!hasIdentity()) role = 'home';
   // 載入順序：「交作品」需要的東西（作業清單 + 自己交過的作品）最優先，
   // 器材進度條、作品牆預載、圖片預載都排在這兩個回來之後（最晚 3 秒就放行，避免其中一個卡住拖累全部）。
   setTimeout(flushAfterCritical, 3000);
@@ -5118,6 +5129,8 @@ function applyEquipmentTransfer_(segments,target,toSeat,time){
   var cursor=0;segments.forEach(function(x){x.start=cursor;cursor+=x.duration;});
 }
 
+var portal=ClassroomPortal.create({api:function(){return apiUrl;},classId:function(){return clsId;},className:classNameText,request:apiGet,hashPassword:pwHashFor,excel:loadExcelReader,teacherPass:teacherAuthPasscode,rememberTeacher:setTeacherAuthPasscode,forgetTeacher:clearTeacherAuth,isTeacher:function(){return getRole()==='teacher';},busy:function(){return submittingWork;},goTeacher:function(){goTo('teacher');},cancelTeacher:function(){goTo('home');},notify:function(s){setToast('success',s);render();},unavailable:function(){setRole('home');render();},reloadClass:function(){location.reload();},switchClass:function(id,teacher){setRole(teacher?'teacher':'home');var u=new URL(location.href);u.searchParams.set('api',apiUrl);u.searchParams.set('cls',id);location.assign(u.toString());}});
+portal.start();
 init();
 })();
 </script>

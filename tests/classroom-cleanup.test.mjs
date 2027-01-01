@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import {purgeDue} from '../supabase/functions/classroom-api/administration.ts';
+const rec={class_id:'fixture',manifest:{driveIds:[]},purge_after:'2020-01-01',class_name:'Fixture'};
+let removed=0,finished=0,patch;
+const services={db:async(path,body)=>{if(body){patch=body;return null;}if(path.includes('status=eq.pending'))return [];if(path.startsWith('classroom_deleted_classes?'))return [rec];return [];},rpc:async name=>{if(name==='classroom_finish_purge')finished++;return true;},photos:{remove:async()=>removed++},drive:async()=>({ok:false})};
+await purgeDue({sheets:{}},services);
+assert.equal(patch.last_error,'legacy_bridge_update_required');assert.equal(removed,0);assert.equal(finished,0);
+services.drive=async operation=>operation==='capabilities'?{ok:true,classPurgeVersion:2}:{ok:true};
+await purgeDue({sheets:{}},services);assert.equal(finished,1);
+console.log('PASS: cleanup waits for the safe Google bridge before deleting any photos or records, then completes with the supported bridge.');

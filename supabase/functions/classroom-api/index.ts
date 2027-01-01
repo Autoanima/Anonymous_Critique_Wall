@@ -4,6 +4,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { createWorkbook } from './workbook.mjs';
 import { createDomain } from './domain.mjs';
 import { photoStore } from './photos.ts';
+import {same,schoolPassword,managementDigest,adminToken,isAdmin,directory,deletionManifest,purgeDue} from './administration.ts';
 
 const URL_BASE=Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY=Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -83,8 +84,8 @@ Deno.serve(async(req)=>{
     if(cls&&!/^[A-Za-z0-9一-鿿]{1,12}$/.test(cls))return response({ok:false,error:'no_such_class'});
     const p=body.payload||JSON.parse(url.searchParams.get('payload')||'{}');
     if(!p||Array.isArray(p)||typeof p!=='object')return response({ok:false,error:'bad_request'},400);
-    if(['login','register','verifyTeacher'].includes(action)){
-      const identity=cls+'|'+action+'|'+normalizeSeat(p.seat)+'|'+(req.headers.get('x-forwarded-for')||'');
+    if(['login','register','verifyTeacher','verifySchoolAdmin'].includes(action)){
+      const identity=(action==='verifySchoolAdmin'?'school':cls)+'|'+action+'|'+normalizeSeat(p.seat)+'|'+(req.headers.get('x-forwarded-for')||'');
       const allowed=await rpc('classroom_rate_limit',{rate_key:createHash('sha256').update(identity).digest('hex'),max_count:action==='login'?8:20,window_seconds:600});
       if(!allowed)return response({ok:false,error:'locked'});
     }
@@ -94,8 +95,57 @@ Deno.serve(async(req)=>{
     let external:any=null,photoDone=false;
     for(let attempt=0;attempt<10;attempt++){
       const snapshot=await rpc('classroom_snapshot');
-      if(!Object.keys(snapshot.sheets).length)return response({ok:false,error:'migration_pending'},503);
-      const wb=createWorkbook(snapshot),domain=createDomain(wb.services,{backup:(s:string)=>wb.backup(s)});
+      const deleted=await db('classroom_deleted_classes?select=class_id,class_name,deleted_at,purge_after,status,last_error');
+      const admin=isAdmin(p.adminToken,snapshot);
+      const wb=createWorkbook(snapshot),domain=createDomain(wb.services,{backup:(s:string)=>wb.backup(s),admin});
+      const administrative=(value:unknown,status=200)=>Response.json(value,{status,headers:cors});
+      if(action==='__purgeDue'){
+        if(!same(req.headers.get('x-purge-key')||'',snapshot.properties.PURGE_JOB_KEY||''))return administrative({ok:false,error:'unauthorized'},403);
+        return administrative(await purgeDue(snapshot,{db,rpc,drive,photos:photoStore(snapshot.properties,()=>Promise.resolve(true))}));
+      }
+      if(action==='publicClasses')return response({ok:true,classes:directory(snapshot,deleted)});
+      if(action==='verifySchoolAdmin')return administrative(schoolPassword(p.passcode,snapshot)?{ok:true,adminToken:adminToken(snapshot)}:{ok:false,error:'unauthorized'});
+      const checkedClass=['teacherStorageUsage','deletedClasses','restoreClass','requestClassDeletion'].includes(action)?String(p.classId??cls):cls;
+      const attemptedCredential=p.passcode||p.teacherPass;
+      if(action!=='verifySchoolAdmin'&&attemptedCredential&&!admin&&(!snapshot.sheets[(checkedClass?checkedClass+'_':'')+'Config']||!domain.teacher({passcode:attemptedCredential},checkedClass))){
+        const failedKey=createHash('sha256').update('teacher-fail|'+checkedClass+'|'+(req.headers.get('x-forwarded-for')||'')).digest('hex');
+        if(!await rpc('classroom_rate_limit',{rate_key:failedKey,max_count:20,window_seconds:600}))return administrative({ok:false,error:'locked'},429);
+      }
+      if(['teacherStorageUsage','deletedClasses','restoreClass','requestClassDeletion'].includes(action)){
+        const target=String(p.classId??cls);
+        if(target&&!/^[A-Za-z0-9一-鿿]{1,12}$/.test(target))return administrative({ok:false,error:'no_such_class'},400);
+        if(!admin&&(!snapshot.sheets[(target?target+'_':'')+'Config']||!domain.teacher({passcode:p.passcode},target)))return administrative({ok:false,error:'unauthorized'},403);
+        if(action==='teacherStorageUsage'){
+          let usage=await rpc('classroom_admin_usage'),inspectionError=false;
+          if(p.refreshPhysical||!usage.observedAt||Date.now()-Date.parse(usage.observedAt)>3600000){
+            try{
+              const store=photoStore(snapshot.properties,(a,b,egress=0)=>rpc('classroom_photo_meter',{a,b,egress}));
+              if(!store)throw Error('photo_storage_not_configured');
+              const measured=await store.inspect();
+              await db('classroom_photo_budget?period=eq.storage',{observed_bytes:measured.bytes,observed_at:measured.checkedAt},'PATCH');
+              usage=await rpc('classroom_admin_usage');
+            }catch{inspectionError=true;}
+          }
+          return administrative({ok:true,...usage,inspectionError,deletedClasses:admin?deleted:deleted.filter((r:any)=>r.class_id===target)});
+        }
+        if(action==='deletedClasses')return administrative({ok:true,classes:admin?deleted:deleted.filter((r:any)=>r.class_id===target)});
+        if(action==='restoreClass')return administrative(await rpc('classroom_restore_class',{target_class:target}));
+        const cfgRows=snapshot.sheets[(target?target+'_':'')+'Config'];
+        if(!cfgRows)return administrative({ok:false,error:'no_such_class'},404);
+        const name=JSON.parse(cfgRows[1][0]).className||target||'原始班級';
+        if(p.confirmName!==name||!(schoolPassword(p.confirmPasscode,snapshot)||domain.teacher({passcode:p.confirmPasscode},target)))return administrative({ok:false,error:'confirmation_mismatch'},400);
+        const r=await rpc('classroom_schedule_delete',{expected_revision:snapshot.revision,target_class:target,target_name:name,files:deletionManifest(snapshot,target)});
+        if(r.error==='busy')continue;
+        return administrative(r);
+      }
+      if(action==='createClass'&&deleted.some((r:any)=>r.class_id===p.classId))return response({ok:false,error:'class_pending_deletion'});
+      if(deleted.some((r:any)=>r.class_id===cls)&&action!=='photo'&&!(admin&&action==='createClass'))return response({ok:false,error:'class_deleted'},410);
+      if(!Object.keys(snapshot.sheets).length&&!(admin&&action==='createClass'))return response({ok:false,error:'no_active_class'},404);
+      if(action==='createClass')p.managementBootstrap=admin&&(!snapshot.sheets[(cls?cls+'_':'')+'Config']||deleted.some((r:any)=>r.class_id===cls));
+      if(action==='listClasses'){
+        if(!admin&&!domain.teacher(p,cls))return response({ok:false,error:'unauthorized'});
+        return response({ok:true,current:cls,classes:directory(snapshot,deleted)});
+      }
       const credential=p.passcode||p.teacherPass;
       if(credential&&!domain.teacher({passcode:credential},cls)){
         const key=createHash('sha256').update('teacher-fail|'+cls+'|'+(req.headers.get('x-forwarded-for')||'')).digest('hex');
@@ -107,14 +157,14 @@ Deno.serve(async(req)=>{
         const id=url.searchParams.get('id')||'';
         if(!/^[0-9a-f-]{36}$/.test(id))return response({ok:false,error:'no_photo'},404);
         const upload=(await db('classroom_uploads?id=eq.'+id))?.[0];
-        if(!photos||!upload?.committed_at||!domain.all(upload.class_id).some((s:any)=>s.driveLink?.includes('id='+id)))return response({ok:false,error:'no_photo'},404);
+        if(!photos||!upload?.committed_at||deleted.some((r:any)=>r.class_id===upload.class_id)||!domain.all(upload.class_id).some((s:any)=>s.driveLink?.includes('id='+id)))return response({ok:false,error:'no_photo'},404);
         const image=await photos.read(upload.object_key,upload.bytes);
         const headers:any={...cors,'Content-Type':'image/jpeg','Cache-Control':'private,max-age=3600'};
         const name=url.searchParams.get('download');if(name)headers['Content-Disposition']='attachment; filename="'+name.replace(/[^A-Za-z0-9._-]/g,'_')+'"';
         return new Response(image.body,{headers});
       }
       const replay=(await db('classroom_requests?id=eq.'+encodeURIComponent(requestId)))?.[0];
-      if(replay){if(replay.fingerprint!==fingerprint)return response({ok:false,error:'request_id_conflict'},409);return response(replay.response);}
+      if(replay){if(replay.fingerprint!==fingerprint)return response({ok:false,error:'request_id_conflict'},409);const clean={...replay.response};delete clean._requestClass;return response(clean);}
       if(action==='preparePhotoUpload'){
         if(!photos)return response({ok:false,error:'photo_storage_not_configured'},503);
         if(p.mime!=='image/jpeg'||!Number.isInteger(p.bytes)||p.bytes<1||p.bytes>5_000_000)return response({ok:false,error:'invalid_photo_size'},400);
@@ -168,12 +218,13 @@ Deno.serve(async(req)=>{
         delete p.driveLink;delete p.skipImage;
         const [seat,name]=norm(p.studentNorm).split('::');p.studentSeat=seat;p.studentName=name;
       }
-      const runtime=external?createDomain(wb.services,{backup:(s:string)=>wb.backup(s),roster:external}):domain;
+      const runtime=external?createDomain(wb.services,{backup:(s:string)=>wb.backup(s),roster:external,admin}):domain;
       const rawResult=runtime.run(action,p,cls);
+      if(action==='teacherUpdateConfig'&&cls===''&&rawResult.ok&&typeof p.teacherPasscode==='string')wb.properties().SCHOOL_ADMIN_DIGEST=managementDigest(p.teacherPasscode,snapshot);
       const result=action==='addSubmission'&&rawResult.workCode?{ok:true,...rawResult}:rawResult;
       if(action==='exportReportsToSheet'&&result.ok){const reportSheets=Object.fromEntries(Object.entries(wb.changes()).filter(([name])=>['評分未達標名單','作業繳交狀況','評分總表','加分彙整','評分進度','器材輪借報表','器材放棄紀錄'].some(r=>name===(cls?cls+'_':'')+r)));await drive('reports',cls,{sheets:reportSheets},snapshot);}
       if(!wb.dirty())return response(result);
-      const ok=await rpc('classroom_commit_request',{expected_revision:snapshot.revision,changed_sheets:wb.changes(),new_properties:wb.properties(),backup_label:wb.backupLabel(),request_id:requestId,fingerprint,result,finalize_upload:photoDone?p.uploadId:null});
+      const ok=await rpc('classroom_commit_request',{expected_revision:snapshot.revision,changed_sheets:wb.changes(),new_properties:wb.properties(),backup_label:wb.backupLabel(),request_id:requestId,fingerprint,result:{...result,_requestClass:cls},finalize_upload:photoDone?p.uploadId:null});
       if(ok){
         return response(result);
       }

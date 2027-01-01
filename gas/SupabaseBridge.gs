@@ -38,6 +38,8 @@ function acwDriveBridge_(body){
   if(body.cls&&!CURRENT_CLASS)return jsonOut({ok:false,error:'no_such_class'});
   var p=body.payload||{},oldRead=readSubmissions;
   try{
+    if(body.operation==='capabilities')return jsonOut({ok:true,classPurgeVersion:2});
+    if(body.operation==='purgeClass')return jsonOut(acwPurgeClass_(p));
     if(body.operation==='download'||body.operation==='rename'){
       readSubmissions=function(){return p.submissions||[];};
       if(body.operation==='download'){
@@ -61,4 +63,42 @@ function acwDriveBridge_(body){
     return jsonOut({ok:false,error:'unknown_bridge_operation'});
   }catch(ex){return jsonOut({ok:false,error:'drive_operation_failed'});}
   finally{readSubmissions=oldRead;}
+}
+function acwPurgeClass_(p){
+  if(!p.purgeAfter||!isFinite(Date.parse(p.purgeAfter))||Date.parse(p.purgeAfter)>Date.now())throw Error('not_due');
+  var props=PropertiesService.getScriptProperties(),all=props.getProperties(),folderKey=clsPropKey('UPLOAD_FOLDER_ID'),folderId=props.getProperty(folderKey);
+  function removeFile(id){
+    var r=UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id),{method:'delete',headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()},muteHttpExceptions:true});
+    if(r.getResponseCode()!==204&&r.getResponseCode()!==404)throw Error('legacy_delete_failed');
+  }
+  (p.driveIds||[]).slice(0,40).forEach(function(id){
+    if(!/^[A-Za-z0-9_-]{10,}$/.test(id)||!folderId)return;
+    var info=UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id)+'?fields=parents,ownedByMe',{headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()},muteHttpExceptions:true});
+    if(info.getResponseCode()===404)return;if(info.getResponseCode()!==200)throw Error('legacy_access_failed');
+    var meta=JSON.parse(info.getContentText());if(meta.ownedByMe&&(meta.parents||[]).indexOf(folderId)>=0)removeFile(id);
+  });
+  if(!p.finish)return {ok:true};
+  var shared=Object.keys(all).some(function(k){return k!==folderKey&&/^UPLOAD_FOLDER_ID(?:__|$)/.test(k)&&all[k]===folderId;});
+  if(folderId&&!shared&&!p.preserveFolder)removeFile(folderId);
+  var active=SpreadsheetApp.getActiveSpreadsheet(),ids=[active.getId()];
+  Object.keys(all).forEach(function(k){if(/BACKUP_ID$/.test(k)&&ids.indexOf(all[k])<0)ids.push(all[k]);});
+  function forgetBackup(id){Object.keys(all).forEach(function(k){if(/BACKUP_ID$/.test(k)&&all[k]===id){props.deleteProperty(k);delete all[k];}});}
+  ids.forEach(function(id){
+    var book;
+    try{book=SpreadsheetApp.openById(id);}catch(e){
+      if(id===active.getId())throw e;
+      var check=UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(id)+'?fields=id',{headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken()},muteHttpExceptions:true});
+      if(check.getResponseCode()===404){forgetBackup(id);return;}throw e;
+    }
+    var sheets=book.getSheets(),otherPrefixes=sheets.map(function(sh){return sh.getName();}).filter(function(n){return /_Config$/.test(n);}).map(function(n){return n.slice(0,-7)+'_';});
+    (p.protectedClassIds||[]).forEach(function(id){if(id&&id!==CURRENT_CLASS&&cleanClassId(id)===id&&otherPrefixes.indexOf(id+'_')<0)otherPrefixes.push(id+'_');});
+    var historicalName='';try{var previousConfig=book.getSheetByName(clsPrefix()+'Config');if(previousConfig)historicalName=JSON.parse(previousConfig.getRange(2,1).getValue()).className||'';}catch(e){}
+    var targets=sheets.filter(function(sh){var n=sh.getName();return CURRENT_CLASS?n.indexOf(CURRENT_CLASS+'_')===0:!otherPrefixes.some(function(prefix){return n.indexOf(prefix)===0;});});
+    if(targets.length===sheets.length&&id!==active.getId()){removeFile(id);forgetBackup(id);return;}
+    if(targets.length===sheets.length)book.insertSheet('資料已清除');
+    targets.forEach(function(sh){book.deleteSheet(sh);});
+    if(p.className){var file=DriveApp.getFileById(id);if(file.getName().indexOf(p.className)>=0||historicalName&&file.getName().indexOf(historicalName)>=0)file.setName('匿名評圖牆 - 資料備份 '+id.slice(-6));}
+  });
+  Object.keys(all).forEach(function(k){if(CURRENT_CLASS?k.slice(-(CURRENT_CLASS.length+2))==='__'+CURRENT_CLASS:['UPLOAD_FOLDER_ID','FOLDER_SHARED','PER_FILE_SHARING'].indexOf(k)>=0)props.deleteProperty(k);});
+  return {ok:true};
 }

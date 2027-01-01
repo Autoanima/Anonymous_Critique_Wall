@@ -7,7 +7,7 @@ create unique index if not exists classroom_upload_submission on public.classroo
 create table public.classroom_photo_budget (
  period text primary key, storage_bytes bigint not null default 0,
  writes bigint not null default 0, reads bigint not null default 0,
- egress_bytes bigint not null default 0
+ egress_bytes bigint not null default 0, observed_bytes bigint, observed_at timestamptz
 );
 alter table public.classroom_photo_budget enable row level security;
 revoke all on public.classroom_photo_budget from public,anon,authenticated;
@@ -27,7 +27,7 @@ end; $$;
 create function public.classroom_reserve_upload(expected_revision bigint,upload_id uuid,
  target_class text,owner text,target_assignment text,submission text,photo_bytes integer,existing_count integer)
 returns jsonb language plpgsql security invoker set search_path='' as $$
-declare rev bigint; previous public.classroom_uploads; allocated bigint; pending integer;
+declare rev bigint; previous public.classroom_uploads; allocated bigint; observed bigint; pending integer;
 begin
  select revision into rev from public.classroom_state where id=1 for update;
  if rev<>expected_revision then return jsonb_build_object('ok',false,'error','busy'); end if;
@@ -40,8 +40,8 @@ begin
  if photo_bytes<1 or photo_bytes>5000000 or existing_count<0 then return jsonb_build_object('ok',false,'error','invalid_photo_size'); end if;
  select count(*) into pending from public.classroom_uploads where class_id=target_class and owner_norm=owner and assignment=target_assignment and committed_at is null and expires_at>now();
  if existing_count+pending>=3 then return jsonb_build_object('ok',false,'error','assignment_photo_limit'); end if;
- select storage_bytes into allocated from public.classroom_photo_budget where period='storage' for update;
- if allocated+photo_bytes>8000000000 then return jsonb_build_object('ok',false,'error','photo_quota_reached'); end if;
+ select storage_bytes,observed_bytes into allocated,observed from public.classroom_photo_budget where period='storage' for update;
+ if pg_database_size(current_database())>=400000000 or greatest(allocated,coalesce(observed,0))+photo_bytes>8000000000 then return jsonb_build_object('ok',false,'error','photo_quota_reached'); end if;
  if not public.classroom_photo_meter(1,0,0) then return jsonb_build_object('ok',false,'error','photo_quota_reached'); end if;
  update public.classroom_photo_budget set storage_bytes=storage_bytes+photo_bytes where period='storage';
  insert into public.classroom_uploads(id,class_id,owner_norm,assignment,submission_id,bytes,mime,object_key)

@@ -3,13 +3,14 @@
 ## Current release boundary
 
 The final snapshot was imported on 2027-01-01 and the migration switch is **on**.
-The original Apps Script deployment (version 53) forwards old URLs to Supabase.
+The original Apps Script deployment forwards old URLs to Supabase.
 The one-time import gate is closed and its temporary editor helper was removed.
 A final full Google Drive workbook backup was created before the switch.
 
 - Supabase project: `crmprxlncvxrpqcqnzhv` (Free organization; existing ClassroomAPP is untouched).
 - Edge gateway: `classroom-api`.
-- Source Google spreadsheet remains an unchanged recovery source.
+- Source Google spreadsheet remains a recovery source until an explicitly requested
+  class deletion reaches its seven-day cleanup deadline.
 - The import created a full Google Drive workbook backup before copying 10 sheets.
 - Initial verification: 213 submissions, 89 peer reviews, 24 accounts, 6 equipment groups.
 - This is a versioned database compatibility layer, not yet a full relational
@@ -67,9 +68,11 @@ The final metadata commit checks the limit again under the revision transaction.
 Conservative limits: 8,000,000,000 reserved storage bytes; 500,000 writes and
 300,000 photo reads per UTC calendar month; 3,000,000,000 response bytes per month
 including photo and JSON responses. Stop rather than bypass an unavailable budget
-check. Reservations include failed/abandoned objects and are never automatically
-credited on deletion or reset monthly. A storage reconciliation is required to
-recover this conservative allowance. SDK retries are disabled; explicit retries
+check. Reservations include failed/abandoned objects and do not reset monthly.
+Ordinary student deletion frees a photo slot; confirmed permanent class cleanup
+also releases the bytes after acknowledged object removal. Hourly private R2
+inspection provides a physical-storage floor; a teacher refresh can force it.
+The database guard stops uploads at 400 MB. SDK retries are disabled; explicit retries
 are metered. Existing photo responses may use the browser cache for one hour.
 
 These are application controls, not a Cloudflare billing guarantee. Other account
@@ -111,7 +114,8 @@ the latest Supabase records first, otherwise post-cutover work would be lost.
 ## Schema recreation
 
 Apply `sql/classroom_store.sql`, then `sql/runtime_store.sql`, then
-`sql/photo_limits.sql` on a new project. Existing project migrations were applied
+`sql/photo_limits.sql`, `sql/administration.sql`, then `sql/cleanup_schedule.sql`
+on a new project. Existing project migrations were applied
 and verified with the Supabase connector. No credentials are stored in this repo.
 
 ## Verification
@@ -121,6 +125,10 @@ node tests/learning.test.cjs
 node tests/camera-exif.test.cjs
 node tests/supabase-runtime.test.mjs
 node tests/supabase-client.test.cjs
+node tests/classroom-administration.test.mjs
+node tests/classroom-usage.test.cjs
+node tests/classroom-cleanup.test.mjs
+node tests/legacy-purge.test.cjs
 ```
 
 Isolated live-project QA passed 30 concurrent registrations, 29 concurrent peer
@@ -128,8 +136,12 @@ reviews, exactly-once bonus replay and rejection of another student's session.
 Photo QA also passed 30 concurrent real R2 uploads, exact-byte downloads with
 EXIF, cross-student upload rejection, six simultaneous reservations limited to
 three, and transaction-rollback tests at the storage and operation boundaries.
-QA records are archived separately from the live classroom.
+Disposable QA classes and their uploaded photos have been cleaned from the live
+project. Original Config, Accounts, Submissions and Reviews checksums were unchanged.
 
 The mixed Drive/R2 ZIP bridge was verified with two JPEG files; the R2 file
 matched the compressed EXIF fixture exactly. Security advisors report only
 intentional informational RLS-without-policy notices for service-only tables.
+
+See [ADMINISTRATION.md](ADMINISTRATION.md) for class import, capacity monitoring,
+recovery and the required Google cleanup bridge deployment.

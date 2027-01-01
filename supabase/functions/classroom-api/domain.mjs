@@ -859,7 +859,7 @@ function handleVerifyTeacher(payload) {
   return { ok: checkPasscode(payload) };
 }
 function handleAccountStatus(payload) {
-  return { ok: true, exists: !!readAccounts()[canonSeatServer(payload.seat)] };
+  var cfg=readConfig();return { ok: true, exists: !!readAccounts()[canonSeatServer(payload.seat)], registrationAllowed:!cfg.managedPasswords||!!(cfg.passwordResetSeats||{})[canonSeatServer(payload.seat)] };
 }
 function handleLogin(payload) {
   var seat = canonSeatServer(payload.seat);
@@ -878,6 +878,7 @@ function handleLogin(payload) {
 }
 function handleRegister(payload) {
   var seat = canonSeatServer(payload.seat);
+  var cfg=readConfig();if(cfg.managedPasswords&&!(cfg.passwordResetSeats||{})[seat])return {ok:false,error:'registration_disabled'};
   var hash = String(payload.pwHash || '');
   if (!seat || !/^[0-9a-f]{64}$/.test(hash)) return { ok: false, error: 'bad_request' };
   if (seat === TEST_SEAT) return { ok: false, error: 'reserved' };
@@ -891,6 +892,7 @@ function handleRegister(payload) {
   if (sh.getLastRow() === 0) sh.appendRow(['seat', 'pwHmac', 'setAt']);
   var setAt = Date.now();
   sh.appendRow([seat, hmacB64('pw|' + clsNs() + seat + '|' + hash), setAt]);
+  if(cfg.passwordResetSeats&&cfg.passwordResetSeats[seat]){delete cfg.passwordResetSeats[seat];writeConfig(cfg);}
   return { ok: true, token: makeToken(seat, setAt) };
 }
 /** 老師專用：忘記密碼的同學，刪掉他的帳號，他下次登入就會重新設定；舊的登入全部失效。 */
@@ -902,6 +904,7 @@ function handleResetPassword(payload) {
   for (var r = sh.getLastRow(); r >= 2; r--) {
     if (canonSeatServer(sh.getRange(r, 1).getValue()) === seat) { sh.deleteRow(r); removed = true; }
   }
+  var cfg=readConfig(true);if(cfg.managedPasswords){cfg.passwordResetSeats=cfg.passwordResetSeats||{};cfg.passwordResetSeats[seat]=true;writeConfig(cfg);}
   return { ok: true, removed: removed };
 }
 
@@ -2366,6 +2369,7 @@ function handleCreateClass(payload) {
   if (!checkPasscode(payload)) return { ok: false, error: 'unauthorized' };
   var id = cleanClassId(payload.classId);
   if (!id) return { ok: false, error: 'bad_class_id' };
+  if(/^(Config|Submissions|Reviews|Accounts|Equipment)$/.test(id))return {ok:false,error:'bad_class_id'};
   if (classExists(id, true)) return { ok: false, error: 'class_exists' };
   var pass = String(payload.newPasscode || '').trim();
   if (pass.length < 4) return { ok: false, error: 'passcode_too_short' };
@@ -2379,7 +2383,10 @@ function handleCreateClass(payload) {
     roster = parseRosterRef(payload.rosterFile);
     if (!roster.ok) return { ok: false, error: 'roster_failed', rosterError: roster.error, detail: roster.detail, fileName: roster.fileName }; // 名單讀不到就不要開班，免得開了一半
   }
-  var source = readConfig(true);
+  if(payload.rosterClass&&[String(payload.className||'').trim(),id].indexOf(payload.rosterClass)<0)return {ok:false,error:'roster_class_mismatch'};
+  var accountInput=payload.rosterAccounts?validateRosterAccounts_(roster&&roster.groups,payload.rosterAccounts):null;
+  if(accountInput&&accountInput.error)return {ok:false,error:accountInput.error};
+  var source = payload.managementBootstrap?defaultConfig():readConfig(true);
   var previous = CURRENT_CLASS;
   CURRENT_CLASS = id;
   try {
@@ -2387,6 +2394,7 @@ function handleCreateClass(payload) {
     var cfg = defaultConfig();
     cfg.className = String(payload.className || id).trim().slice(0, 20);
     cfg.teacherPasscode = pass;
+    cfg.managedPasswords=!!accountInput;
     if (payload.copySettings) {
       cfg.criteria = source.criteria;
       cfg.assignmentCriteria=source.assignmentCriteria||{};
@@ -2402,6 +2410,7 @@ function handleCreateClass(payload) {
       var res = handleEquipmentSetGroups({ passcode: pass, groups: roster.groups });
       if (!res || res.ok === false) throw new Error('set_groups_failed');
     }
+    if(accountInput)writeRosterAccounts_(accountInput.accounts,false);
     bumpDataVersion();
     CacheService.getScriptCache().put('clsok:' + id, '1', 600);
   } finally {
@@ -2485,6 +2494,7 @@ function handleTeacherUpdateConfig(payload) {
     criteria: payload.criteria,
     assignmentCriteria: byAssignment, criteriaArchive: archive, classSchedule: schedule,
     attendanceReasons: payload.attendanceReasons===undefined ? (previous.attendanceReasons||defaultAttendanceReasons()) : payload.attendanceReasons,
+    managedPasswords:!!previous.managedPasswords,passwordResetSeats:previous.passwordResetSeats||{},
     teacherScoresByWork:previous.teacherScoresByWork||{},
     topicFitByWork:previous.topicFitByWork||{}, peerReviewResetAt:previous.peerReviewResetAt||0, legacyDefaultCriteria:previous.legacyDefaultCriteria||null,
     gradeSource: ['teacher','peer','mixed'].indexOf(payload.gradeSource)>=0?payload.gradeSource:(previous.gradeSource||'mixed'),
@@ -2552,6 +2562,7 @@ function handleDownloadBundle(payload) {
 
 function dispatch(action, payload) {
   switch (action) {
+    case 'teacherImportRosterAccounts': return handleTeacherImportRosterAccounts_(payload);
     case 'exportReportsToSheet': return handleExportReportsToSheet(payload);
     case 'home': return handleHome();
     case 'getMySubmissions': return handleGetMySubmissions(payload);
@@ -2933,11 +2944,34 @@ function attendanceHistory_(p){
   var rows=n>1?sh.getRange(2,1,n-1,7).getValues():[];
   return {ok:true,entries:rows.filter(function(r){return canonSeatServer(r[1])===key;}).reverse().map(function(r){return {at:r[0],delta:Number(r[4]),reason:String(r[6]||'')};})};
 }
+function validateRosterAccounts_(groups,accounts){
+ if(!groups||!Array.isArray(accounts)||!accounts.length||accounts.length>500)return {error:'invalid_roster_accounts'};
+ var seats={},out=[],bad=false;(groups||[]).forEach(function(g){(g.members||[]).forEach(function(m){seats[canonSeatServer(m.seat)]=true;});});
+ var seen={};accounts.forEach(function(a){var seat=canonSeatServer(a.seat);if(!seats[seat]||seen[seat]||seat===TEST_SEAT||!/^[0-9a-f]{64}$/.test(String(a.pwHash||'')))bad=true;seen[seat]=true;out.push({seat:seat,pwHash:a.pwHash});});
+ if(bad||Object.keys(seats).length!==out.length)return {error:'invalid_roster_accounts'};return {accounts:out};
+}
+function writeRosterAccounts_(accounts,replace){
+ var sh=getSheet('Accounts');if(sh.getLastRow()===0)sh.appendRow(['seat','pwHmac','setAt']);var existing=readAccounts(true),added=0,changed=0,kept=0;
+ accounts.forEach(function(a){var old=existing[a.seat];if(old&&!replace){kept++;return;}var at=Math.max(Date.now(),old?old.setAt+1:0),row=[a.seat,hmacB64('pw|'+clsNs()+a.seat+'|'+a.pwHash),at];
+ if(old){var values=sh.getDataRange().getValues();for(var i=1;i<values.length;i++)if(canonSeatServer(values[i][0])===a.seat){sh.getRange(i+1,1,1,3).setValues([row]);break;}changed++;}else{sh.appendRow(row);added++;}});
+ return {added:added,changed:changed,kept:kept};
+}
+function handleTeacherImportRosterAccounts_(payload){
+ if(!checkPasscode(payload))return {ok:false,error:'unauthorized'};
+ var cfgBefore=readConfig();if(payload.rosterClass&&[cfgBefore.className,CURRENT_CLASS].indexOf(payload.rosterClass)<0)return {ok:false,error:'roster_class_mismatch'};
+ var clean=cleanRosterGroups(payload.groups||[]),raw=(payload.groups||[]).reduce(function(n,g){return n+(g.members||[]).length;},0);
+ if(clean.count!==raw)return {ok:false,error:'invalid_roster_accounts'};
+ var input=validateRosterAccounts_(clean.groups,payload.accounts);if(input.error)return {ok:false,error:input.error};
+ var groupResult=handleEquipmentSetGroups({passcode:payload.passcode,groups:clean.groups});if(!groupResult.ok)return groupResult;
+ var counts=writeRosterAccounts_(input.accounts,payload.replacePasswords===true),cfg=readConfig(true);cfg.managedPasswords=true;writeConfig(cfg);
+ return {ok:true,count:clean.count,added:counts.added,changed:counts.changed,kept:counts.kept};
+}
 
 backupSpreadsheet = label=>options.backup(label);
 if(options.uploadLink)saveUploadedImage=()=>options.uploadLink;
 if(options.roster)parseRosterRef=()=>options.roster;
-return {run(action,payload,cls=''){CURRENT_CLASS=cleanClassId(cls);if(cls&&!CURRENT_CLASS||CURRENT_CLASS&&!classExists(CURRENT_CLASS))return {ok:false,error:'no_such_class'};ensureHeaders();return runAction(action,payload);},
+if(options.admin)checkPasscode=()=>true;
+return {run(action,payload,cls=''){CURRENT_CLASS=cleanClassId(cls);if(cls&&!CURRENT_CLASS||CURRENT_CLASS&&!classExists(CURRENT_CLASS)&&!(options.admin&&payload.managementBootstrap))return {ok:false,error:'no_such_class'};if(!payload.managementBootstrap)ensureHeaders();return runAction(action,payload);},
  authorize(action,payload,cls=''){CURRENT_CLASS=cleanClassId(cls);return !authFailed(action,payload);},
  teacher(payload,cls=''){CURRENT_CLASS=cleanClassId(cls);return checkPasscode(payload);},
  config(cls=''){CURRENT_CLASS=cleanClassId(cls);return readConfig();},
