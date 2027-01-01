@@ -64,7 +64,7 @@ begin
  select jsonb_object_agg(name,rows) into all_sheets from public.classroom_sheets;
  cleaned=public.classroom_without_work(all_sheets,target_class,work_id);
  for item in select key,value from jsonb_each(cleaned) where value is distinct from all_sheets->key loop update public.classroom_sheets set rows=item.value where name=item.key;end loop;
- update public.classroom_backups set snapshot=jsonb_set(snapshot,'{sheets}',public.classroom_without_work(snapshot->'sheets',target_class,work_id));
+ update public.classroom_backups set snapshot=jsonb_set(snapshot,'{sheets}',public.classroom_without_work(snapshot->'sheets',target_class,work_id)) where snapshot->'sheets' is distinct from public.classroom_without_work(snapshot->'sheets',target_class,work_id);
  with removed as(delete from public.classroom_uploads where class_id=target_class and submission_id=work_id returning bytes) select coalesce(sum(bytes),0) into freed from removed;
  update public.classroom_photo_budget set storage_bytes=greatest(0,storage_bytes-freed),observed_at=null where period='storage';
  delete from public.classroom_requests where class_id=target_class;
@@ -93,7 +93,7 @@ begin
  select jsonb_object_agg(name,rows) into original from public.classroom_sheets;
  cleaned=public.classroom_without_class_likes(original,target_class);
  for item in select key,value from jsonb_each(cleaned) where value is distinct from original->key loop update public.classroom_sheets set rows=item.value where name=item.key;end loop;
- update public.classroom_backups set snapshot=jsonb_set(snapshot,'{sheets}',public.classroom_without_class_likes(snapshot->'sheets',target_class));
+ update public.classroom_backups set snapshot=jsonb_set(snapshot,'{sheets}',public.classroom_without_class_likes(snapshot->'sheets',target_class)) where snapshot->'sheets' is distinct from public.classroom_without_class_likes(snapshot->'sheets',target_class);
  update public.classroom_state set revision=revision+1 where id=1;
 end;$$;
 revoke all on function public.classroom_without_class_likes(jsonb,text),public.classroom_scrub_class_likes(text) from public,anon,authenticated;
