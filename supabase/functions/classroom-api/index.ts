@@ -174,7 +174,7 @@ Deno.serve(async(req)=>{
         if(!publicAction&&!teacher&&!student)return response({ok:false,error:'auth'},403);
         const target=String(p.galleryClass??cls);
         if(!directory(snapshot,deleted).some(c=>c.id===target))return response({ok:false,error:'no_such_class'},404);
-        const actor=teacher?'teacher|'+cls:student?'student|'+cls+'|'+normalizeSeat(p.studentNorm.split('::')[0]):'';
+        const actor=teacher?(admin||schoolPassword(credential,snapshot)?'teacher|school':'teacher|'+cls):student?'student|'+cls+'|'+normalizeSeat(p.studentNorm.split('::')[0]):'';
         let value:any;
         if(action==='socialSettings'){
           if(!teacher)return response({ok:false,error:'unauthorized'},403);
