@@ -27,4 +27,11 @@ assert.equal(reload.run('equipmentGet',{}).equipment.groups[0].members.length,30
 assert.equal(reload.run('teacherFetch',{passcode:'wrong'}).error,'unauthorized');
 assert(reload.run('teacherFetch',{passcode:cfg.teacherPasscode}).ok);
 assert(reload.run('exportReportsToSheet',{passcode:cfg.teacherPasscode}).ok);
+const upload=(id,a='第一次作業')=>app.run('addSubmission',{id,studentNorm:'1::測試1',studentSeat:'1',studentName:'測試1',assignment:a,savedLink:'https://example.test/photo.jpg',teacherPass:cfg.teacherPasscode});
+for(let i=0;i<3;i++)assert(upload('limit-'+i).workCode);
+assert.equal(upload('limit-3').error,'assignment_photo_limit');
+assert(upload('limit-0').workCode,'Retry of an existing submission must still succeed');
+assert(upload('other-assignment','另一作業').workCode,'Limits are per assignment');
+assert(app.run('deleteSubmission',{id:'limit-1',studentNorm:'1::測試1',teacherPass:cfg.teacherPasscode}).ok);
+assert(upload('limit-3').workCode,'The student may choose and delete a photo to free a slot');
 console.log('PASS: PostgreSQL-compatible workbook, 30 migrated-account login/token checks, reload, teacher authorization and report generation.');

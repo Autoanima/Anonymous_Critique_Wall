@@ -1151,6 +1151,8 @@ function addSubmission(payload) {
     }
   }
   var code;
+  var assignmentCount = existing.filter(function(r) { return canonNorm(r[3]) === payload.studentNorm && normAssignment(r[8]) === wantAssignment; }).length;
+  if (assignmentCount >= 3) return { error: 'assignment_photo_limit' };
   do {
     code = 'P' + (1000 + Math.floor(Math.random() * 9000));
   } while (used[code]);
@@ -1352,6 +1354,7 @@ function handleAddSubmission(payload) {
   // 交作品只收直接上傳的圖片，不再接受貼外部連結（舊資料裡已經存在的連結不受影響）。
   if (!payload.imageBase64 && !payload.savedLink && !payload.skipImage) return { ok: false, error: 'image_required' };
   var res = addSubmission(payload);
+  if (res.error) return { ok: false, error: res.error };
   return { workCode: res.code, duplicate: res.duplicate, reused: !!res.reused };
 }
 
@@ -2529,7 +2532,7 @@ function handleDownloadBundle(payload) {
       try { blob = DriveApp.getFileById(m[1]).getBlob(); } catch (e) {}
     }
     if (!blob && link) {
-      try { blob = UrlFetchApp.fetch(link, { muteHttpExceptions: true }).getBlob(); } catch (e) {}
+      try { var fetched=UrlFetchApp.fetch(link,{muteHttpExceptions:true}); if(fetched.getResponseCode()===200&&/^image\//.test(fetched.getBlob().getContentType()))blob=fetched.getBlob(); } catch(e) {}
     }
     if (blob) {
       var ext = (blob.getContentType() && blob.getContentType().indexOf('png') !== -1) ? '.png' : '.jpg';
@@ -2686,6 +2689,7 @@ function runAction(action, payload) {
   }
   var result;
   try {
+    if(typeof acwMigrationWriteGuard_==='function'){var migrationResult=acwMigrationWriteGuard_(action,payload);if(migrationResult)return migrationResult;}
     result = dispatch(action, payload);
   } catch (ex2) {
     if (action === 'addSubmission') trashSavedFile(payload);

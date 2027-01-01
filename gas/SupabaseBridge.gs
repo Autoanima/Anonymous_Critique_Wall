@@ -6,6 +6,13 @@ function doGet(e) {
   if (PropertiesService.getScriptProperties().getProperty('ACW_SUPABASE_ACTIVE') === '1') return acwForwardToSupabase_(e);
   return legacyDoGet(e);
 }
+// Invoke after acquiring the legacy ScriptLock, before every legacy write.
+function acwMigrationWriteGuard_(action,payload){
+  var props=PropertiesService.getScriptProperties();
+  if(props.getProperty('ACW_SUPABASE_ACTIVE')==='1')return JSON.parse(acwForwardToSupabase_({parameter:{action:action,cls:CURRENT_CLASS,payload:JSON.stringify(payload)}}).getContent());
+  if(props.getProperty('ACW_MIGRATION_FROZEN')==='1')return {ok:false,error:'migration_pending'};
+  return null;
+}
 function doPost(e) {
   var body=null;
   if(e&&e.postData&&String(e.postData.type||'').indexOf('application/json')>=0){

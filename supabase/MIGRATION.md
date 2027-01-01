@@ -2,9 +2,10 @@
 
 ## Current release boundary
 
-The existing GitHub Pages release still uses Google Apps Script. The migration
-switch in `migration-config.js` is deliberately **off** until R2 is connected and
-the final snapshot is imported. Do not enable it just because the database exists.
+The final snapshot was imported on 2027-01-01 and the migration switch is **on**.
+The original Apps Script deployment (version 53) forwards old URLs to Supabase.
+The one-time import gate is closed and its temporary editor helper was removed.
+A final full Google Drive workbook backup was created before the switch.
 
 - Supabase project: `crmprxlncvxrpqcqnzhv` (Free organization; existing ClassroomAPP is untouched).
 - Edge gateway: `classroom-api`.
@@ -38,12 +39,11 @@ The generated `domain.mjs` must be rebuilt with:
 node scripts/build-supabase-runtime.cjs
 ```
 
-## R2 setup still required
+## R2 storage and cost controls
 
-Create a **private** Standard R2 bucket for new photos. Do not copy existing Drive
-photos or make the bucket public. Configure its CORS from `R2-CORS.json` and a
-seven-day lifecycle expiry for the `pending/` prefix only. Never apply that expiry
-to `photos/`.
+The **private Standard** bucket is `anonymous-critique-wall-photos` in APAC.
+Old photos remain in Drive. Public R2 access stays disabled; browser CORS is not
+required because all photo operations go through the authenticated gateway.
 
 Set these secrets on the Supabase Edge project (never in GitHub Pages):
 
@@ -54,11 +54,28 @@ R2_ACCESS_KEY_ID
 R2_SECRET_ACCESS_KEY
 ```
 
-Use bucket-scoped object read/write credentials. The API creates short-lived
-signed upload URLs. Browser uploads go directly to R2; the database receives only
-metadata. The gateway verifies size and JPEG signature before copying the pending
-object into the immutable `photos/` location. Reads use signed GET URLs; there is
-no public bucket listing.
+The encrypted credentials grant object read/write access to this bucket only.
+No reusable R2 URLs or credentials are given to browsers. The gateway validates
+size and JPEG signature, writes the photo bytes to R2, and saves only metadata in
+Postgres. Reads are proxied and metered; the bucket cannot be listed publicly.
+
+Each student can keep at most three photos per assignment (old excess photos are
+preserved; the student must choose what to delete before adding another). The
+backend reserves slots and bytes atomically, including pending concurrent uploads.
+The final metadata commit checks the limit again under the revision transaction.
+
+Conservative limits: 8,000,000,000 reserved storage bytes; 500,000 writes and
+300,000 photo reads per UTC calendar month; 3,000,000,000 response bytes per month
+including photo and JSON responses. Stop rather than bypass an unavailable budget
+check. Reservations include failed/abandoned objects and are never automatically
+credited on deletion or reset monthly. A storage reconciliation is required to
+recover this conservative allowance. SDK retries are disabled; explicit retries
+are metered. Existing photo responses may use the browser cache for one hour.
+
+These are application controls, not a Cloudflare billing guarantee. Other account
+usage, dashboard operations, request overhead and provider billing boundaries are
+outside this meter. R2 has no account-wide zero-charge hard cap. Supabase remains
+on Free; no paid Supabase subscription was enabled.
 
 Photo compression writes a clean EXIF block preserving camera make/model, ISO,
 aperture, shutter, focal length and exposure information. It updates orientation
@@ -74,11 +91,12 @@ installed `Code.gs` to `legacyDoGet`/`legacyDoPost` before installing this bridg
 Do not deploy two globally named copies of either entry point.
 
 The bridge authenticates server requests with `ACW_BRIDGE_KEY` in Script
-Properties. It is never included in browser code. `ACW_SUPABASE_ACTIVE` remains
-unset until all acceptance checks pass. Once enabled, old classroom API links
-also forward to Supabase, avoiding two live data stores.
+Properties. It is never included in browser code. `ACW_SUPABASE_ACTIVE=1` is now set. Old classroom API links also forward to
+Supabase, avoiding two live data stores. The bridge guard was deployed first;
+we waited six minutes for old executions, then backed up/imported under the
+ScriptLock and activated forwarding before releasing the lock.
 
-1. Verify R2 direct upload, concurrent uploads and download EXIF in a test class.
+1. Verify gateway/R2 uploads, concurrent reservations and download EXIF in a test class.
 2. Install/deploy the Google bridge while legacy routing is still active.
 3. Pause legacy writes, wait for in-flight submissions to settle, and import a
    final snapshot under the Apps Script lock. Compare row counts and core data.
@@ -90,15 +108,28 @@ also forward to Supabase, avoiding two live data stores.
 Do not blindly switch back to the old workbook after live Supabase writes. Export
 the latest Supabase records first, otherwise post-cutover work would be lost.
 
+## Schema recreation
+
+Apply `sql/classroom_store.sql`, then `sql/runtime_store.sql`, then
+`sql/photo_limits.sql` on a new project. Existing project migrations were applied
+and verified with the Supabase connector. No credentials are stored in this repo.
+
 ## Verification
 
 ```sh
 node tests/learning.test.cjs
 node tests/camera-exif.test.cjs
 node tests/supabase-runtime.test.mjs
+node tests/supabase-client.test.cjs
 ```
 
 Isolated live-project QA passed 30 concurrent registrations, 29 concurrent peer
 reviews, exactly-once bonus replay and rejection of another student's session.
-QA class sheets were removed after verification. Real photo concurrency still
-requires the user's Cloudflare connection and is not claimed as tested yet.
+Photo QA also passed 30 concurrent real R2 uploads, exact-byte downloads with
+EXIF, cross-student upload rejection, six simultaneous reservations limited to
+three, and transaction-rollback tests at the storage and operation boundaries.
+QA records are archived separately from the live classroom.
+
+The mixed Drive/R2 ZIP bridge was verified with two JPEG files; the R2 file
+matched the compressed EXIF fixture exactly. Security advisors report only
+intentional informational RLS-without-policy notices for service-only tables.

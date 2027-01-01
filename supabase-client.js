@@ -20,18 +20,19 @@
     try{
       const bytes=Uint8Array.from(atob(payload.imageBase64),c=>c.charCodeAt(0));
       if(!payload.uploadId){const result=await request(url,'preparePhotoUpload',{
-        studentNorm:payload.studentNorm,token:payload.token,teacherPass:payload.teacherPass,mime:'image/jpeg',bytes:bytes.length
-      },cls);if(!result.ok)throw Error(result.error==='photo_storage_not_configured'?'照片儲存尚未啟用，請稍後再試。':result.error);payload.uploadId=result.id;payload.uploadUrl=result.url;}
+        studentNorm:payload.studentNorm,token:payload.token,teacherPass:payload.teacherPass,mime:'image/jpeg',bytes:bytes.length,assignment:payload.assignment,submissionId:payload.id
+      },cls);if(!result.ok)throw Error(message(result.error));payload.uploadId=result.id;}
       let uploaded=false;
       for(let i=0;i<3;i++){
-        try{const r=await fetch(payload.uploadUrl,{method:'PUT',headers:{'Content-Type':'image/jpeg'},body:bytes,signal:AbortSignal.timeout(90000)});if(!r.ok)throw Error('照片上傳失敗');uploaded=true;break;}
+        try{const r=await request(url,'uploadPhotoBytes',{studentNorm:payload.studentNorm,token:payload.token,teacherPass:payload.teacherPass,uploadId:payload.uploadId,imageBase64:payload.imageBase64},cls);if(!r.ok)throw Error(message(r.error));uploaded=true;break;}
         catch(e){if(i===2)throw e;await new Promise(r=>setTimeout(r,700*(i+1)));}
       }
       if(!uploaded)throw Error('照片上傳失敗');
       const saved={...payload};delete saved.imageBase64;delete saved.uploadUrl;
       const result=await request(url,'addSubmission',saved,cls);
-      if(!result.ok)throw Error(result.error||'作品未儲存');
+      if(!result.ok)throw Error(message(result.error)||'作品未儲存');
     }catch(e){errors.set(payload.id,e instanceof Error?e.message:String(e));}
   }
+  function message(code){return ({assignment_photo_limit:'每人每個作業最多 3 張照片。請先自行選擇並刪除不保留的照片，再上傳。',photo_quota_reached:'照片用量已接近免費額度，已自動停止上傳。請聯絡老師。',photo_storage_not_configured:'照片儲存尚未啟用，請稍後再試。',photo_upload_incomplete:'照片上傳尚未完成，請重試。'})[code]||code;}
   root.ClassroomBackend={endpoint,request,upload,error:id=>errors.get(id)};
 })(window);

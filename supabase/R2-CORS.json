@@ -1,9 +1,0 @@
-[
-  {
-    "AllowedOrigins": ["https://autoanima.github.io"],
-    "AllowedMethods": ["PUT", "GET", "HEAD"],
-    "AllowedHeaders": ["Content-Type"],
-    "ExposeHeaders": ["ETag"],
-    "MaxAgeSeconds": 3600
-  }
-]

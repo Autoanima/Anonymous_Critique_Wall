@@ -817,6 +817,7 @@ function safeUrl(u){
 function toEmbed(u){
   u = safeUrl(u);
   if(!u) return null;
+  if(u.indexOf('https://crmprxlncvxrpqcqnzhv.supabase.co/functions/v1/classroom-api?action=photo&')===0) return { kind:'image', src:u };
   if(/\/thumbnail\?/i.test(u) || /[?&]export=view/i.test(u) || /\.(png|jpe?g|gif|webp|avif)(\?[^\s]*)?$/i.test(u)) return { kind:'image', src:u };
   var m = u.match(/\/d\/([a-zA-Z0-9_-]{10,})/) || u.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
   if(m) return { kind:'drive', src:'https://drive.google.com/file/d/'+m[1]+'/preview' };
@@ -1574,7 +1575,7 @@ function screenSubmit(){
         '<div class="field"><span>上傳作品圖片</span>' +
           '<div class="upload-box">' +
             '<input type="file" accept="image/*" id="f_file">' +
-            '<p class="hint" style="margin-top:8px">會自動壓縮後上傳，不用另外處理權限。</p>' +
+            '<p class="hint" style="margin-top:8px">每人每個作業最多 3 張；換照片請先自行刪除不保留的作品。上傳會自動壓縮並保留原照片已有的 ISO、光圈、快門資訊。</p>' +
             previewHtml +
           '</div>' +
         '</div>' +
@@ -4117,6 +4118,7 @@ function handleSubmitWork(form){
   if(!pendingImage){ alert('請先選一張要繳交的圖片。'); return; }
   var imageHash = pendingImage.hash;
   var sameAssignmentSubs = (mySubs||[]).filter(function(s){ return normAssignment(s.assignment)===normAssignment(assignment); });
+  if(sameAssignmentSubs.length >= 3){ alert('每人每個作業最多 3 張照片。請先自行選擇並刪除不保留的照片，再上傳。'); return; }
   if(sameAssignmentSubs.some(function(s){ return s.imageHash && s.imageHash===imageHash; })){
     alert('這件作品你已經在這份作業交過了（內容一模一樣），不用重複交。如果想換一張，請先刪掉舊的那件。');
     return;
