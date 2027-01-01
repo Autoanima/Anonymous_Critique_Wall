@@ -1,0 +1,51 @@
+// Public authors, authenticated one-person-one-like, and owner-curated portfolios.
+export const OVERFLOW_DEADLINE='2027-01-15T00:00:00+08:00';
+const prefix=c=>c?c+'_':'';
+const canonical=a=>String(a??'').trim();
+export function readConfig(snapshot,cls){try{return JSON.parse(snapshot.sheets[prefix(cls)+'Config'][1][0]);}catch{return {};}}
+export function works(snapshot,cls){return (snapshot.sheets[prefix(cls)+'Submissions']||[]).slice(1).filter(r=>r[0]).map(r=>({id:r[0],studentName:r[1],studentSeat:r[2],studentNorm:r[3],workCode:r[4],title:r[5],driveLink:r[6],createdAt:r[7],assignment:r[8]||''}));}
+export function visibility(snapshot,cls){const list=works(snapshot,cls),count=new Map();list.forEach(w=>{const k=w.studentNorm+'|'+w.assignment;count.set(k,(count.get(k)||0)+1);});return new Map((snapshot.sheets[prefix(cls)+'Visibility']||[]).slice(1).map(r=>{const w=list.find(w=>w.id===r[0]),withinLimit=w&&(count.get(w.studentNorm+'|'+w.assignment)||0)<=3;return [r[0],{visible:withinLimit||r[1]===true,deleteAfter:withinLimit?null:r[2]||null}];}));}
+export function gallery(snapshot,cls,actor=''){
+ const v=visibility(snapshot,cls),likes=(snapshot.sheets[prefix(cls)+'Likes']||[]).slice(1),cfg=readConfig(snapshot,cls);
+ return {ok:true,mode:'likes',classId:cls,className:cfg.className||cls,assignments:cfg.assignments||[],rows:works(snapshot,cls).filter(w=>String(w.studentSeat)!=='99'&&v.get(w.id)?.visible!==false).map(w=>{const list=likes.filter(r=>r[0]===w.id);return {...w,studentNorm:undefined,likes:list.length,liked:!!actor&&list.some(r=>r[1]===actor)};}).sort((a,b)=>b.likes-a.likes||String(a.createdAt).localeCompare(String(b.createdAt))||String(a.id).localeCompare(String(b.id)))};
+}
+export function honors(snapshot,cls){const g=gallery(snapshot,cls);return {ok:true,mode:'likes',items:g.assignments.map(a=>({assignment:a,top:g.rows.filter(w=>w.assignment===a&&w.likes>=3).map(w=>({...w,rank:1+g.rows.filter(x=>x.assignment===a&&x.likes>w.likes).length}))}))};}
+export function writeSheet(wb,name,rows){const book=wb.services.SpreadsheetApp.getActiveSpreadsheet(),sh=book.getSheetByName(name)||book.insertSheet(name);sh.clear();if(rows.length){const n=Math.max(...rows.map(r=>r.length));sh.getRange(1,1,rows.length,n).setValues(rows.map(r=>Array.from({length:n},(_,i)=>r[i]??'')));}}
+export function socialAction(action,p,cls,snapshot,wb,actor,teacher){
+ const target=String(p.galleryClass??cls),g=()=>gallery(snapshot,target,actor);
+ if(action==='socialGallery')return g();
+ if(action==='socialHonors')return honors(snapshot,target);
+ if(action==='socialLike'){
+  if(!actor)return {ok:false,error:'auth'};
+  const w=g().rows.find(w=>w.id===p.workId);if(!w)return {ok:false,error:'no_work'};
+  if(actor==='student|'+target+'|'+String(w.studentSeat).replace(/^0+/,''))return {ok:false,error:'own_work'};
+  if(typeof p.liked!=='boolean')return {ok:false,error:'invalid_like'};
+  const name=prefix(target)+'Likes',old=snapshot.sheets[name]||[['workId','actor','createdAt']],rows=old.filter((r,i)=>!i||r[0]!==w.id||r[1]!==actor);
+  if(p.liked)rows.push([w.id,actor,new Date().toISOString()]);
+  writeSheet(wb,name,rows);return {ok:true,liked:p.liked,likes:rows.slice(1).filter(r=>r[0]===w.id).length};
+ }
+ if(action==='socialPortfolio'){
+  const v=visibility(snapshot,cls);return {ok:true,deadline:OVERFLOW_DEADLINE,submissions:works(snapshot,cls).filter(w=>w.studentNorm===p.studentNorm).map(w=>({...w,...(v.get(w.id)||{visible:true,deleteAfter:null})}))};
+ }
+ if(action==='socialSelect'){
+  const mine=works(snapshot,cls).filter(w=>w.studentNorm===p.studentNorm&&canonical(w.assignment)===canonical(p.assignment)),ids=p.ids;
+  if(!Array.isArray(ids)||!ids.length||ids.length>3||new Set(ids).size!==ids.length||ids.some(id=>!mine.some(w=>w.id===id)))return {ok:false,error:'invalid_selection'};
+  if(Date.now()>=Date.parse(OVERFLOW_DEADLINE))return {ok:false,error:'selection_closed'};
+  const name=prefix(cls)+'Visibility',rows=(snapshot.sheets[name]||[['workId','visible','deleteAfter']]).filter((r,i)=>!i||!mine.some(w=>w.id===r[0]));
+  mine.forEach(w=>rows.push([w.id,ids.includes(w.id),ids.includes(w.id)?'':OVERFLOW_DEADLINE]));writeSheet(wb,name,rows);return {ok:true};
+ }
+ if(action==='socialAnnouncements')return {ok:true,announcements:[...((snapshot.sheets.GlobalAnnouncements||[]).slice(1)),...((snapshot.sheets[prefix(cls)+'Announcements']||[]).slice(1))].map(r=>({id:r[0],text:r[1],at:r[2]})).sort((a,b)=>String(b.at).localeCompare(String(a.at)))};
+ if(action==='socialAnnounce'){
+  if(!teacher)return {ok:false,error:'unauthorized'};
+  const text=String(p.text||'').trim();if(!text||text.length>3000)return {ok:false,error:'invalid_announcement'};
+  const name=prefix(cls)+'Announcements',rows=snapshot.sheets[name]||[['id','text','createdAt']];writeSheet(wb,name,[rows[0],...rows.slice(1),[crypto.randomUUID(),text,new Date().toISOString()]]);return {ok:true};
+ }
+ if(action==='socialLearning'){
+  const cfg=readConfig(snapshot,cls),g=gallery(snapshot,cls),all=works(snapshot,cls),eq=(()=>{try{return JSON.parse(snapshot.sheets[prefix(cls)+'Equipment'][1][0]);}catch{return {};}})(),students=new Map();
+  (eq.groups||[]).flatMap(g=>g.members||[]).forEach(m=>students.set(String(Number(m.seat)),{seat:m.seat,name:m.name}));
+  all.forEach(w=>students.set(String(Number(w.studentSeat)),{seat:w.studentSeat,name:w.studentName}));
+  const rows=[...students.values()].filter(st=>String(st.seat)!=='99'&&(teacher||String(Number(st.seat))===String(Number(p.studentNorm.split('::')[0])))).map(st=>({seat:st.seat,name:st.name,items:(cfg.assignments||[]).map(a=>{const list=g.rows.filter(w=>Number(w.studentSeat)===Number(st.seat)&&w.assignment===a);return {assignment:a,submitted:list.length,averageLikes:list.length?Math.round(list.reduce((s,w)=>s+w.likes,0)/list.length*100)/100:0,status:list.length?'已繳交':'缺交',score:null};}),attendance:Math.round(Number(cfg.attendanceBonus?.[String(Number(st.seat))]?.points||0)*.5*100)/100,total:null}));
+  return {ok:true,mode:'likes',rows,note:'學期配分尚未設定。讚數不直接換算成學期成績；同一作業多件作品取平均，不累加。'};
+ }
+ return null;
+}

@@ -5,6 +5,8 @@ import { createWorkbook } from './workbook.mjs';
 import { createDomain } from './domain.mjs';
 import { photoStore } from './photos.ts';
 import {same,schoolPassword,managementDigest,adminToken,isAdmin,directory,deletionManifest,purgeDue} from './administration.ts';
+import {socialAction,gallery as socialGallery,honors as socialHonors,writeSheet,readConfig as socialConfig,works as socialWorks,visibility as socialVisibility} from './social.mjs';
+import {purgeOverflow} from './overflow.ts';
 
 const URL_BASE=Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY=Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -101,7 +103,9 @@ Deno.serve(async(req)=>{
       const administrative=(value:unknown,status=200)=>Response.json(value,{status,headers:cors});
       if(action==='__purgeDue'){
         if(!same(req.headers.get('x-purge-key')||'',snapshot.properties.PURGE_JOB_KEY||''))return administrative({ok:false,error:'unauthorized'},403);
-        return administrative(await purgeDue(snapshot,{db,rpc,drive,photos:photoStore(snapshot.properties,()=>Promise.resolve(true))}));
+        const services={db,rpc,drive,deleted,photos:photoStore(snapshot.properties,()=>Promise.resolve(true))};
+        const overflow=snapshot.properties.SOCIAL_ONLY==='1'?await purgeOverflow(snapshot,services):null;
+        return administrative({...await purgeDue(snapshot,services),overflow});
       }
       if(action==='publicClasses')return response({ok:true,classes:directory(snapshot,deleted)});
       if(action==='verifySchoolAdmin')return administrative(schoolPassword(p.passcode,snapshot)?{ok:true,adminToken:adminToken(snapshot)}:{ok:false,error:'unauthorized'});
@@ -151,6 +155,40 @@ Deno.serve(async(req)=>{
         const key=createHash('sha256').update('teacher-fail|'+cls+'|'+(req.headers.get('x-forwarded-for')||'')).digest('hex');
         if(!await rpc('classroom_rate_limit',{rate_key:key,max_count:20,window_seconds:600}))return response({ok:false,error:'locked'});
       }
+      const socialMode=snapshot.properties.SOCIAL_ONLY==='1';
+      if(socialMode&&action==='deleteSubmission'&&[...socialVisibility(snapshot,cls).values()].some((x:any)=>!x.visible&&x.deleteAfter&&Date.parse(x.deleteAfter)<=Date.now()))return response({ok:false,error:'cleanup_in_progress',message:'超額作品正在清理，請稍後再刪除作品。'},409);
+      if(socialMode&&['addReview','getNextWork','teacherSetRubricScore','teacherSetBonus','teacherRegisterAwards','teacherFlagReviews','teacherAllReviews','teacherWorkReviews','teacherResetPeerReviews','teacherUpdateConfig'].includes(action))return response({ok:false,error:'ratings_retired',message:'已改為公開作者與按讚；舊評分已取消。'});
+      if(socialMode&&action==='getMyReviewProgress')return response({ok:true,mode:'likes',progress:{},required:0});
+      if(socialMode&&action==='teacherStudentProgress'){
+        if(!admin&&!domain.teacher({passcode:credential},cls))return response({ok:false,error:'unauthorized'},403);
+        const seat=normalizeSeat(p.seat),mine=socialWorks(snapshot,cls).filter(w=>normalizeSeat(w.studentSeat)===seat),actor='student|'+cls+'|'+seat;
+        const allLikes=Object.entries(snapshot.sheets).filter(([k])=>k==='Likes'||k.endsWith('_Likes')).flatMap(([k,rows]:any)=>rows.slice(1).map((r:any)=>({id:r[0],actor:r[1],cls:k==='Likes'?'':k.slice(0,-6)})));
+        const assignments=(socialConfig(snapshot,cls).assignments||[]).map((name:string)=>{const list=mine.filter(w=>w.assignment===name);return {name,submitted:list.length,reviewed:allLikes.filter(x=>x.actor===actor&&socialWorks(snapshot,x.cls).some(w=>w.id===x.id&&w.assignment===name)).length,received:allLikes.filter(x=>x.cls===cls&&list.some(w=>w.id===x.id)).length,returned:0};});
+        return response({ok:true,submitted:mine.length,reviewed:allLikes.filter(x=>x.actor===actor).length,received:allLikes.filter(x=>x.cls===cls&&mine.some(w=>w.id===x.id)).length,assignments});
+      }
+      if(socialMode&&['gallery','honors'].includes(action))return response(action==='gallery'?socialGallery(snapshot,cls):socialHonors(snapshot,cls));
+      if(socialMode&&action.startsWith('social')){
+        const teacher=admin||!!credential&&domain.teacher({passcode:credential},cls);
+        const student=!!p.studentNorm&&authorizeOwner(domain,snapshot,'getMySubmissions',p,cls);
+        const publicAction=['socialGallery','socialHonors','socialAnnouncements'].includes(action);
+        if(!publicAction&&!teacher&&!student)return response({ok:false,error:'auth'},403);
+        const target=String(p.galleryClass??cls);
+        if(!directory(snapshot,deleted).some(c=>c.id===target))return response({ok:false,error:'no_such_class'},404);
+        const actor=teacher?'teacher|'+cls:student?'student|'+cls+'|'+normalizeSeat(p.studentNorm.split('::')[0]):'';
+        let value:any;
+        if(action==='socialSettings'){
+          if(!teacher)return response({ok:false,error:'unauthorized'},403);
+          if(typeof p.className!=='string'||!Array.isArray(p.assignments)||!p.assignments.length||p.assignments.length>100||p.assignments.some((a:any)=>typeof a!=='string'||!a.trim()||a.length>100)||new Set(p.assignments).size!==p.assignments.length)return response({ok:false,error:'invalid_assignments'},400);
+          const previous=socialConfig(snapshot,cls),saved=domain.run('teacherUpdateConfig',{...previous,...p,passcode:credential,criteria:[{key:'overall',label:'internal compatibility'}],assignmentCriteria:{}},cls);
+          if(!saved.ok)return response(saved,400);
+          const cfg=JSON.parse(wb.services.SpreadsheetApp.getActiveSpreadsheet().getSheetByName((cls?cls+'_':'')+'Config').getRange(2,1).getValue());cfg.criteria=[];cfg.assignmentCriteria={};cfg.criteriaArchive={};cfg.socialOnly=true;
+          writeSheet(wb,(cls?cls+'_':'')+'Config',[['json'],[JSON.stringify(cfg)]]);value={ok:true};
+        }else value=socialAction(action,p,cls,snapshot,wb,actor,teacher);
+        if(!value)return response({ok:false,error:'unknown_action'},400);
+        if(!wb.dirty())return response(value);
+        if(await rpc('classroom_commit_request',{expected_revision:snapshot.revision,changed_sheets:wb.changes(),new_properties:wb.properties(),backup_label:null,request_id:requestId,fingerprint,result:{...value,_requestClass:cls},finalize_upload:null}))return response(value);
+        continue;
+      }
       if(!authorizeOwner(domain,snapshot,action,p,cls))return response({ok:false,error:'auth'});
       const photos=photoStore(snapshot.properties,(a,b,egress=0)=>rpc('classroom_photo_meter',{a,b,egress}));
       if(action==='photo'){
@@ -158,6 +196,8 @@ Deno.serve(async(req)=>{
         if(!/^[0-9a-f-]{36}$/.test(id))return response({ok:false,error:'no_photo'},404);
         const upload=(await db('classroom_uploads?id=eq.'+id))?.[0];
         if(!photos||!upload?.committed_at||deleted.some((r:any)=>r.class_id===upload.class_id)||!domain.all(upload.class_id).some((s:any)=>s.driveLink?.includes('id='+id)))return response({ok:false,error:'no_photo'},404);
+        const hidden=socialMode&&socialVisibility(snapshot,upload.class_id).get(upload.submission_id)?.visible===false;
+        if(hidden&&!admin&&!(cls===upload.class_id&&authorizeOwner(domain,snapshot,'getMySubmissions',p,cls)&&norm(p.studentNorm)===upload.owner_norm)&&!domain.teacher({passcode:credential},upload.class_id))return response({ok:false,error:'no_photo'},404);
         const image=await photos.read(upload.object_key,upload.bytes);
         const headers:any={...cors,'Content-Type':'image/jpeg','Cache-Control':'private,max-age=3600'};
         const name=url.searchParams.get('download');if(name)headers['Content-Disposition']='attachment; filename="'+name.replace(/[^A-Za-z0-9._-]/g,'_')+'"';
@@ -222,6 +262,10 @@ Deno.serve(async(req)=>{
       const rawResult=runtime.run(action,p,cls);
       if(action==='teacherUpdateConfig'&&cls===''&&rawResult.ok&&typeof p.teacherPasscode==='string')wb.properties().SCHOOL_ADMIN_DIGEST=managementDigest(p.teacherPasscode,snapshot);
       const result=action==='addSubmission'&&rawResult.workCode?{ok:true,...rawResult}:rawResult;
+      if(socialMode&&action==='createClass'&&result.ok){
+        const key=String(p.classId)+'_Config',book=wb.services.SpreadsheetApp.getActiveSpreadsheet(),sh=book.getSheetByName(key);
+        if(sh){const cfg=JSON.parse(sh.getRange(2,1).getValue());cfg.criteria=[];cfg.assignmentCriteria={};cfg.criteriaArchive={};cfg.socialOnly=true;cfg.reviewsPerStudent=0;cfg.gradeSource='unconfigured';sh.getRange(2,1).setValue(JSON.stringify(cfg));}
+      }
       if(action==='exportReportsToSheet'&&result.ok){const reportSheets=Object.fromEntries(Object.entries(wb.changes()).filter(([name])=>['評分未達標名單','作業繳交狀況','評分總表','加分彙整','評分進度','器材輪借報表','器材放棄紀錄'].some(r=>name===(cls?cls+'_':'')+r)));await drive('reports',cls,{sheets:reportSheets},snapshot);}
       if(!wb.dirty())return response(result);
       const ok=await rpc('classroom_commit_request',{expected_revision:snapshot.revision,changed_sheets:wb.changes(),new_properties:wb.properties(),backup_label:wb.backupLabel(),request_id:requestId,fingerprint,result:{...result,_requestClass:cls},finalize_upload:photoDone?p.uploadId:null});
