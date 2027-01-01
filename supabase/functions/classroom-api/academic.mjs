@@ -1,4 +1,4 @@
-import {readConfig,works,visibility,writeSheet} from './social.mjs';
+import {readConfig,works,visibility,writeSheet,discussion} from './social.mjs';
 export const WEIGHTS=Object.freeze({work:0.45,completion:0.2,feedback:0.1,reflection:0.2,attendanceRate:0.05});
 const pre=cls=>cls?cls+'_':'';
 const seat=s=>String(s??'').normalize('NFKC').replace(/\s/g,'').replace(/^0+(?=\d)/,'');
@@ -57,7 +57,7 @@ export function academicAction(action,p,cls,snapshot,wb,actor,teacher){
   const w=list.find(w=>w.id===p.workId);if(!w)return {ok:false,error:'no_work'};
   const r=reflectionState(snapshot,cls,w.studentSeat,w.assignment),comments=sheet(snapshot,cls,'PeerFeedback').filter(r=>r[0]===w.id).map(r=>({seat:r[1],name:r[2],strength:r[3],suggestion:r[4],at:r[6],version:r[8],targetVersion:r[9]||'original'}));
   const mine=comments.find(r=>r.seat===student),privateView=teacher||ownWork(w,student),g=privateView?assignmentGrade(snapshot,cls,w.studentSeat,w.assignment):null;
-  return {ok:true,work:{...w,studentNorm:undefined},likes:sheet(snapshot,cls,'Likes').filter(r=>r[0]===w.id).length,comments,mine:mine||null,reflection:w.revision?{changes:w.revision.changes,reason:w.revision.reason,nextStep:w.revision.nextStep}:r?.workIds.includes(w.id)?{changes:r.changes,reason:r.reason,nextStep:r.nextStep}:null,teacherGrade:privateView?g.works.find(x=>x.id===w.id):null,canReview:!!student&&!ownWork(w,student)&&!teacher};
+  return {ok:true,discussion:discussion(snapshot,cls,w,privateView),work:{...w,studentNorm:undefined},likes:sheet(snapshot,cls,'Likes').filter(r=>r[0]===w.id).length,comments,mine:mine||null,reflection:w.revision?{changes:w.revision.changes,reason:w.revision.reason,nextStep:w.revision.nextStep}:r?.workIds.includes(w.id)?{changes:r.changes,reason:r.reason,nextStep:r.nextStep}:null,teacherGrade:privateView?g.works.find(x=>x.id===w.id):null,canReview:!!student&&!ownWork(w,student)&&!teacher};
  }
  if(action==='academicSeen'){
   const w=list.find(w=>w.id===p.workId);if(!actor||!w?.revision||w.version!==p.version)return {ok:false,error:'no_revision'};
@@ -73,6 +73,10 @@ export function academicAction(action,p,cls,snapshot,wb,actor,teacher){
   if(teacher||!student||!cfg.assignments?.includes(p.assignment)||!Array.isArray(p.workIds)||!p.workIds.length||p.workIds.length>3||new Set(p.workIds).size!==p.workIds.length||p.workIds.some(id=>!list.some(w=>w.id===id&&ownWork(w,student)&&w.assignment===p.assignment)))return {ok:false,error:'invalid_reflection'};
   if(!['changes','reason','nextStep'].every(k=>text(p[k],2000)))return {ok:false,error:'reflection_required'};
   upsert(snapshot,wb,cls,'Reflections',['seat','assignment','changes','reason','nextStep','workIds','at','version'],[student,p.assignment,p.changes.trim(),p.reason.trim(),p.nextStep.trim(),JSON.stringify(p.workIds),at,crypto.randomUUID()],r=>r[0]===student&&r[1]===p.assignment);return {ok:true};
+ }
+ if(action==='academicTeacherFeedback'){
+  if(!teacher)return {ok:false,error:'unauthorized'};const w=list.find(w=>w.id===p.workId);if(!w||typeof p.text!=='string'||p.text.length>2000)return {ok:false,error:'invalid_feedback'};if(p.version!==w.version)return {ok:false,error:'work_changed'};
+  upsert(snapshot,wb,cls,'TeacherFeedback',['workId','text','at','actor','targetVersion'],[w.id,p.text.trim(),at,actor,w.version],r=>r[0]===w.id);return {ok:true};
  }
  if(action==='academicScoreWork'){
   if(!teacher)return {ok:false,error:'unauthorized'};const w=list.find(w=>w.id===p.workId);if(!w||!score(p.score)||typeof p.note!=='string'||p.note.length>2000)return {ok:false,error:'invalid_score'};

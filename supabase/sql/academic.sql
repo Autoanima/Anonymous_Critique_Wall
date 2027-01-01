@@ -107,7 +107,7 @@ language plpgsql security invoker set search_path='' as $$
 declare k text; v jsonb; outbox jsonb:='{}'; pre text:=case when target_class='' then '' else target_class||'_' end;
 begin
  for k,v in select key,value from jsonb_each(input) loop
-  if k in (pre||'Submissions',pre||'Visibility',pre||'Likes',pre||'WorkRevisions',pre||'WorkGrades',pre||'RevisionViews') then
+  if k in (pre||'Submissions',pre||'Visibility',pre||'Likes',pre||'WorkRevisions',pre||'WorkGrades',pre||'RevisionViews',pre||'TeacherFeedback') then
    select coalesce(jsonb_agg(value order by ord),'[]') into v from jsonb_array_elements(v) with ordinality r(value,ord) where ord=1 or value->>0<>work_id;
   elsif k=pre||'AcademicAudit' then
    select coalesce(jsonb_agg(value order by ord),'[]') into v from jsonb_array_elements(v) with ordinality r(value,ord) where ord=1 or value->>4<>work_id;

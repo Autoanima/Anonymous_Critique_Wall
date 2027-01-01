@@ -1210,9 +1210,9 @@ function deleteSubmission(payload) {
   for (var i = 0; i < vals.length; i++) {
     if (vals[i][0] === payload.id && canonNorm(vals[i][3]) === payload.studentNorm) {
       var rowDevice = String(vals[i][9] || '');
-      if (rowDevice && String(payload.deviceId || '') !== rowDevice) return 'wrong_device';
-      // 被老師退回的作品要留著當紀錄（扣分、退回原因都掛在它上面），學生不能自己刪掉，要另外再交一件。
-      if (returnedInfo(readConfig(), vals[i][4])) return 'returned';
+      if (rowDevice && String(payload.deviceId || '') !== rowDevice && !payload.authenticatedOwner) return 'wrong_device';
+      // 已驗證作者可刪除退回作品再重交；退回與加扣分的獨立紀錄保留。
+      if (returnedInfo(readConfig(), vals[i][4]) && !payload.authenticatedOwner) return 'returned';
       rowIndex = i; driveLink = vals[i][6]; break;
     }
   }

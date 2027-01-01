@@ -167,7 +167,7 @@ Deno.serve(async(req)=>{
       const academicMode=snapshot.properties.ACADEMIC_ENABLED==='1';
       if(academicMode&&(action==='equipmentGet'||action.startsWith('equipment')||action.startsWith('academic'))){recordEquipment(snapshot,wb,cls,domain.equipmentState(cls));}
       if(academicMode&&action.startsWith('academic')){
-        const teacher=admin||!!credential&&domain.teacher({passcode:credential},cls),student=!!p.studentNorm&&authorizeOwner(domain,snapshot,'getMySubmissions',p,cls);
+        const teacher=p.viewAsStudent!==true&&(admin||!!credential&&domain.teacher({passcode:credential},cls)),student=!!p.studentNorm&&authorizeOwner(domain,snapshot,'getMySubmissions',p,cls);
         const target=String(p.galleryClass??cls),isPublic=['academicWork','academicPolicy'].includes(action);
         if(!isPublic&&!teacher&&!student)return response({ok:false,error:'auth'},403);
         if(!directory(snapshot,deleted).some(c=>c.id===target))return response({ok:false,error:'no_such_class'},404);
@@ -215,7 +215,7 @@ Deno.serve(async(req)=>{
       }
       if(socialMode&&['gallery','honors'].includes(action))return response(action==='gallery'?socialGallery(snapshot,cls):socialHonors(snapshot,cls));
       if(socialMode&&action.startsWith('social')){
-        const teacher=admin||!!credential&&domain.teacher({passcode:credential},cls);
+        const teacher=p.viewAsStudent!==true&&(admin||!!credential&&domain.teacher({passcode:credential},cls));
         const student=!!p.studentNorm&&authorizeOwner(domain,snapshot,'getMySubmissions',p,cls);
         const publicAction=['socialGallery','socialHonors','socialAnnouncements'].includes(action);
         if(!publicAction&&!teacher&&!student)return response({ok:false,error:'auth'},403);
@@ -243,6 +243,7 @@ Deno.serve(async(req)=>{
         continue;
       }
       if(!authorizeOwner(domain,snapshot,action,p,cls))return response({ok:false,error:'auth'});
+      if(action==='deleteSubmission')p.authenticatedOwner=true;
       const photos=photoStore(snapshot.properties,(a,b,egress=0)=>rpc('classroom_photo_meter',{a,b,egress}));
       if(action==='photo'){
         const id=url.searchParams.get('id')||'';
@@ -324,7 +325,7 @@ Deno.serve(async(req)=>{
         const effective={...snapshot,sheets:{...snapshot.sheets,...wb.changes()}};
         if(action==='addSubmission'){const w=runtime.all(cls).find((w:any)=>w.id===p.id);if(w)recordSubmission(effective,wb,cls,w);}
         if(action==='deleteSubmission'&&result.ok){
-          for(const name of ['WorkRevisions','WorkGrades','RevisionViews']){const key=(cls?cls+'_':'')+name,rows=effective.sheets[key];if(rows)writeSheet(wb,key,rows.filter((r:any,i:number)=>!i||r[0]!==p.id));}
+          for(const name of ['WorkRevisions','WorkGrades','RevisionViews','TeacherFeedback']){const key=(cls?cls+'_':'')+name,rows=effective.sheets[key];if(rows)writeSheet(wb,key,rows.filter((r:any,i:number)=>!i||r[0]!==p.id));}
         }
         if(action==='equipmentSetAttendance')recordAttendance(effective,wb,cls,result.equipment);
         if(action.startsWith('equipment'))recordEquipment(effective,wb,cls,runtime.equipmentState(cls),Date.now(),action==='equipmentSeek'?Number(p.minutes)*60000:null);
