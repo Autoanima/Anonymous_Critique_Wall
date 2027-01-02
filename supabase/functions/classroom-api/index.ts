@@ -108,6 +108,7 @@ Deno.serve(async(req)=>{
           if(!same(sig,expected))return response({ok:false},403);
           const claim=JSON.parse(Buffer.from(raw,'base64url').toString());
           if(claim.exp<Date.now()||claim.epoch!==(snapshot.properties.PHOTO_EPOCH||'')||deleted.some((c:any)=>c.class_id===claim.cls))return response({ok:false},403);
+          if(isSimulation(snapshot,claim.cls)&&deleted.some((c:any)=>c.class_id===socialConfig(snapshot,claim.cls).simulationSource))return response({ok:false},403);
           const u=(await db('classroom_uploads?id=eq.'+encodeURIComponent(claim.id)))?.[0];
           const works=socialWorks(snapshot,claim.cls),referenced=u&&(u.purpose==='revision'?[...revisions(snapshot,claim.cls).values()].some(r=>r.version===u.id):works.some(w=>w.driveLink.includes('id='+u.id)));
           if(!u?.committed_at||u.class_id!==claim.cls||!referenced||(!claim.hidden&&socialVisibility(snapshot,claim.cls).get(u.parent_work_id||u.submission_id)?.visible===false))return response({ok:false},403);

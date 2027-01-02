@@ -1,0 +1,24 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const listeners={},calls=[],document={addEventListener(k,f){(listeners[k]??=[]).push(f);},querySelector(){return null;}};
+const window={},ctx=vm.createContext({window,document,localStorage:{getItem(){return null;},setItem(){}},CSS:{escape:x=>x},queueMicrotask(){},setTimeout,console});
+vm.runInContext(fs.readFileSync('social-ui.js','utf8'),ctx);
+const rows=['w1','w2'].map(id=>({id,studentSeat:'2',studentName:'同學',assignment:'作業',driveLink:'https://example.test/photo.jpg',likes:0,discussion:{peers:[]}}));
+const ui=window.SocialUI.create({classId:()=>'',className:()=>'',identity:()=> '1::學生',teacher:()=>false,teacherPass:()=>'',render(){},notify(s){throw Error(s);},image:()=>'<img>',request:async(action,p)=>{calls.push({action,p});if(action==='publicClasses')return {classes:[]};if(action==='socialLike')return {ok:true,liked:true,likes:1};if(action==='socialDismiss')return {ok:true};return {ok:true,rows:structuredClone(rows),assignments:['作業']};}});
+const dispatch=(name,event)=>Promise.all((listeners[name]||[]).map(fn=>fn(event)));
+const swipeTarget=id=>({closest:q=>q==='[data-swipe-work]'?{dataset:{swipeWork:id}}:null});
+const settle=()=>new Promise(r=>setImmediate(r));
+(async()=>{
+ await ui.load();
+ await dispatch('touchstart',{target:swipeTarget('w1'),touches:[{clientX:0,clientY:0}]});
+ await dispatch('touchend',{changedTouches:[{clientX:110,clientY:2}]});await settle();
+ assert.equal(calls.filter(c=>c.action==='socialLike').length,1);assert.equal(calls.find(c=>c.action==='socialLike').p.liked,true);
+ assert(!ui.galleryHtml().includes('data-swipe-work="w1"'));
+ await dispatch('change',{target:{matches:q=>q==='[data-liked-only]',value:'liked'}});
+ assert(ui.galleryHtml().includes('data-swipe-work="w1"'));assert(!ui.galleryHtml().includes('data-swipe-work="w2"'));
+ await dispatch('change',{target:{matches:q=>q==='[data-liked-only]',value:'all'}});
+ await dispatch('touchstart',{target:swipeTarget('w2'),touches:[{clientX:100,clientY:0}]});
+ await dispatch('touchend',{changedTouches:[{clientX:0,clientY:3}]});await settle();
+ assert.equal(calls.filter(c=>c.action==='socialDismiss').length,1);assert(!ui.galleryHtml().includes('data-swipe-work="w2"'));
+ assert(ui.galleryHtml().includes('已按讚的作品'));
+ console.log('PASS: right-swipe likes once, left-swipe dismisses, consumed cards disappear and liked classification restores liked work.');
+})().catch(e=>{console.error(e);process.exitCode=1;});

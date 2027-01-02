@@ -1,4 +1,13 @@
-# Private photo delivery (pending deployment)
+# Private photo delivery
+
+Production deployed 2027-01-02. PHOTOS is bound to the private R2 bucket.
+The public development URL remains disabled. Frontend is published on Pages.
+Live checks: anonymous gallery/work/photo denied, valid Cloudflare JPEG response
+with private/no-store, old management and photo grants denied after logout,
+private student likes/dismissals persisted, atomic read ceiling denied inside a
+rolled-back test transaction. A private test upload preserved ISO 800, f/2.8,
+1/125 s through server extraction and gallery data; the test work was removed.
+Mobile gesture/category behavior and original EXIF preservation have unit tests.
 
 `acw-photos` requires only the existing `anonymous-critique-wall-photos` R2
 bucket binding named `PHOTOS`. Its code performs GET only; never enable public
