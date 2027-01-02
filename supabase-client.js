@@ -20,11 +20,11 @@
     try{
       const bytes=Uint8Array.from(atob(payload.imageBase64),c=>c.charCodeAt(0));
       if(!payload.uploadId){const result=await request(url,'preparePhotoUpload',{
-        studentNorm:payload.studentNorm,token:payload.token,teacherPass:payload.teacherPass,mime:'image/jpeg',bytes:bytes.length,assignment:payload.assignment,submissionId:payload.id
+        studentNorm:payload.studentNorm,token:payload.token,teacherPass:payload.teacherPass,simulationToken:payload.simulationToken,mime:'image/jpeg',bytes:bytes.length,assignment:payload.assignment,submissionId:payload.id
       },cls);if(!result.ok)throw Error(message(result.error));payload.uploadId=result.id;}
       let uploaded=false;
       for(let i=0;i<3;i++){
-        try{const r=await request(url,'uploadPhotoBytes',{studentNorm:payload.studentNorm,token:payload.token,teacherPass:payload.teacherPass,uploadId:payload.uploadId,imageBase64:payload.imageBase64},cls);if(!r.ok)throw Error(message(r.error));uploaded=true;break;}
+        try{const r=await request(url,'uploadPhotoBytes',{studentNorm:payload.studentNorm,token:payload.token,teacherPass:payload.teacherPass,simulationToken:payload.simulationToken,uploadId:payload.uploadId,imageBase64:payload.imageBase64},cls);if(!r.ok)throw Error(message(r.error));uploaded=true;break;}
         catch(e){if(i===2)throw e;await new Promise(r=>setTimeout(r,700*(i+1)));}
       }
       if(!uploaded)throw Error('照片上傳失敗');

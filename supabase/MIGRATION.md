@@ -116,7 +116,7 @@ the latest Supabase records first, otherwise post-cutover work would be lost.
 
 Apply `sql/classroom_store.sql`, then `sql/runtime_store.sql`, then
 `sql/photo_limits.sql`, `sql/administration.sql`, `sql/cleanup_schedule.sql`,
-`sql/social.sql`, then `sql/academic.sql` and `sql/academic_v2.sql`
+`sql/social.sql`, then `sql/academic.sql`, `sql/academic_v2.sql`, then `sql/simulation.sql`
 on a new project. Existing project migrations were applied
 and verified with the Supabase connector. No credentials are stored in this repo.
 
@@ -152,3 +152,5 @@ intentional informational RLS-without-policy notices for service-only tables.
 
 See [ADMINISTRATION.md](ADMINISTRATION.md) for class import, capacity monitoring,
 recovery and the required Google cleanup bridge deployment.
+
+Private simulation deployment also includes `simulation.mjs` (nine Edge files in total). See `ACADEMIC.md` for isolation, account setup, signed private images and class-deletion inheritance.

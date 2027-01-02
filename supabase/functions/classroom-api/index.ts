@@ -1,5 +1,6 @@
 // The gateway is intentionally public for login and the public gallery. Every
 // private action is authorized by the migrated classroom credentials below.
+import {SIMULATION_SEATS,isSimulation,validSimulationToken,setupSimulation,simulationPhotoLink} from './simulation.mjs';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createWorkbook } from './workbook.mjs';
 import { createDomain } from './domain.mjs';
@@ -87,7 +88,7 @@ Deno.serve(async(req)=>{
     if(cls&&!/^[A-Za-z0-9一-鿿]{1,12}$/.test(cls))return response({ok:false,error:'no_such_class'});
     const p=body.payload||JSON.parse(url.searchParams.get('payload')||'{}');
     if(!p||Array.isArray(p)||typeof p!=='object')return response({ok:false,error:'bad_request'},400);
-    if(['login','register','verifyTeacher','verifySchoolAdmin'].includes(action)){
+    if(['login','register','verifyTeacher','verifySchoolAdmin','simulationOpen'].includes(action)){
       const identity=(action==='verifySchoolAdmin'?'school':cls)+'|'+action+'|'+normalizeSeat(p.seat)+'|'+(req.headers.get('x-forwarded-for')||'');
       const allowed=await rpc('classroom_rate_limit',{rate_key:createHash('sha256').update(identity).digest('hex'),max_count:action==='login'?8:20,window_seconds:600});
       if(!allowed)return response({ok:false,error:'locked'});
@@ -115,6 +116,17 @@ Deno.serve(async(req)=>{
         for(const u of garbage||[]){try{if(!services.photos)break;await services.photos.remove(u.object_key);if(await rpc('classroom_release_revision',{upload_id:u.id}))removed++;}catch{}}
         return administrative({...result,replacedPhotosRemoved:removed});
       }
+      if(action==='simulationOpen'){
+        if(deleted.some((c:any)=>c.class_id===cls)||!snapshot.sheets[(cls?cls+'_':'')+'Config']||isSimulation(snapshot,cls)||!p.passcode||!(schoolPassword(p.passcode,snapshot)||createDomain(wb.services).teacher({passcode:p.passcode},cls)))return response({ok:false,error:'unauthorized'},403);
+        const value=setupSimulation(snapshot,wb,cls,p.passcode);if(!wb.dirty())return response(value);
+        if(await rpc('classroom_commit',{expected_revision:snapshot.revision,changed_sheets:wb.changes(),new_properties:wb.properties(),backup_label:null}))return response(value);continue;
+      }
+      const simulation=isSimulation(snapshot,cls);
+      const requestedSeat=normalizeSeat(String(p.studentNorm||p.reviewerNorm||'').split('::')[0]);
+      if(!simulation&&SIMULATION_SEATS.includes(requestedSeat)&&(ownerActions.has(action)||p.viewAsStudent===true&&!['socialGallery','socialHonors','socialAnnouncements','academicWork','academicPolicy'].includes(action)))return response({ok:false,error:'simulation_required',message:'測試帳號請先進入私人模擬模式。'},403);
+      if(simulation&&deleted.some((c:any)=>c.class_id===socialConfig(snapshot,cls).simulationSource))return response({ok:false,error:'class_deleted'},410);
+      if(simulation&&action!=='photo'&&!validSimulationToken(snapshot,cls,p.simulationToken))return response({ok:false,error:'simulation_private'},403);
+      if(simulation&&['createClass','requestClassDeletion','restoreClass','renameUploads','rosterFromFile','verifySchoolAdmin'].includes(action))return response({ok:false,error:'simulation_action_unavailable'},403);
       if(action==='publicClasses')return response({ok:true,classes:directory(snapshot,deleted)});
       if(action==='verifySchoolAdmin')return administrative(schoolPassword(p.passcode,snapshot)?{ok:true,adminToken:adminToken(snapshot)}:{ok:false,error:'unauthorized'});
       const checkedClass=['teacherStorageUsage','deletedClasses','restoreClass','requestClassDeletion'].includes(action)?String(p.classId??cls):cls;
@@ -169,8 +181,9 @@ Deno.serve(async(req)=>{
       if(academicMode&&action.startsWith('academic')){
         const teacher=p.viewAsStudent!==true&&(admin||!!credential&&domain.teacher({passcode:credential},cls)),student=!!p.studentNorm&&authorizeOwner(domain,snapshot,'getMySubmissions',p,cls);
         const target=String(p.galleryClass??cls),isPublic=['academicWork','academicPolicy'].includes(action);
+        if(simulation&&target!==cls)return response({ok:false,error:'simulation_isolated'},403);
         if(!isPublic&&!teacher&&!student)return response({ok:false,error:'auth'},403);
-        if(!directory(snapshot,deleted).some(c=>c.id===target))return response({ok:false,error:'no_such_class'},404);
+        if(!(simulation&&target===cls)&&!directory(snapshot,deleted).some(c=>c.id===target))return response({ok:false,error:'no_such_class'},404);
         if(target!==cls&&!['academicWork','academicSeen','academicPolicy'].includes(action))return response({ok:false,error:'own_class_required'},403);
         const actor=teacher?(admin||schoolPassword(credential,snapshot)?'teacher|school':'teacher|'+cls):student?'student|'+cls+'|'+normalizeSeat(p.studentNorm.split('::')[0]):'';
         const current={...snapshot,sheets:{...snapshot.sheets,...wb.changes()}},photos=photoStore(snapshot.properties,(a,b,egress=0)=>rpc('classroom_photo_meter',{a,b,egress}));
@@ -220,7 +233,8 @@ Deno.serve(async(req)=>{
         const publicAction=['socialGallery','socialHonors','socialAnnouncements'].includes(action);
         if(!publicAction&&!teacher&&!student)return response({ok:false,error:'auth'},403);
         const target=String(p.galleryClass??cls);
-        if(!directory(snapshot,deleted).some(c=>c.id===target))return response({ok:false,error:'no_such_class'},404);
+        if(simulation&&target!==cls)return response({ok:false,error:'simulation_isolated'},403);
+        if(!(simulation&&target===cls)&&!directory(snapshot,deleted).some(c=>c.id===target))return response({ok:false,error:'no_such_class'},404);
         const actor=teacher?(admin||schoolPassword(credential,snapshot)?'teacher|school':'teacher|'+cls):student?'student|'+cls+'|'+normalizeSeat(p.studentNorm.split('::')[0]):'';
         let value:any;
         if(action==='socialSettings'){
@@ -234,6 +248,8 @@ Deno.serve(async(req)=>{
           cfg.academicPolicy=previous.academicPolicy||{};
           cfg.academicV2MigratedAt=previous.academicV2MigratedAt;
           cfg.recommendedByAssignment=previous.recommendedByAssignment||{};
+          cfg.simulation=previous.simulation;cfg.simulationSource=previous.simulationSource;cfg.simulationOwnerDigest=previous.simulationOwnerDigest;
+          cfg.features=p.features===undefined?(previous.features||{}):{groupEquipment:p.features?.groupEquipment!==false,equipmentReturn:p.features?.equipmentReturn!==false};
           cfg.academicPolicy.assignments=Object.fromEntries(p.assignments.map((a:string)=>[a,previous.academicPolicy?.assignments?.[a]||{open:true,openAt:new Date().toISOString()}]));
           writeSheet(wb,(cls?cls+'_':'')+'Config',[['json'],[JSON.stringify(cfg)]]);value={ok:true};
         }else value=socialAction(action,p,cls,snapshot,wb,actor,teacher);
@@ -244,11 +260,15 @@ Deno.serve(async(req)=>{
       }
       if(!authorizeOwner(domain,snapshot,action,p,cls))return response({ok:false,error:'auth'});
       if(action==='deleteSubmission')p.authenticatedOwner=true;
+      const featureFlags=domain.config(cls).features||{};
+      if(!domain.teacher({passcode:p.passcode||p.teacherPass},cls)&&((featureFlags.groupEquipment===false&&['equipmentGroupChange','equipmentWaive'].includes(action))||(featureFlags.equipmentReturn===false&&action==='equipmentReportReturned')))return response({ok:false,error:'feature_disabled'},403);
       const photos=photoStore(snapshot.properties,(a,b,egress=0)=>rpc('classroom_photo_meter',{a,b,egress}));
       if(action==='photo'){
         const id=url.searchParams.get('id')||'';
         if(!/^[0-9a-f-]{36}$/.test(id))return response({ok:false,error:'no_photo'},404);
         const upload=(await db('classroom_uploads?id=eq.'+id))?.[0];
+        if(upload&&isSimulation(snapshot,upload.class_id)&&deleted.some((c:any)=>c.class_id===socialConfig(snapshot,upload.class_id).simulationSource))return response({ok:false,error:'no_photo'},404);
+        if(upload&&isSimulation(snapshot,upload.class_id)&&(url.searchParams.get('simClass')!==upload.class_id||!validSimulationToken(snapshot,upload.class_id,url.searchParams.get('simAsset'),'photo')))return response({ok:false,error:'no_photo'},404);
         const referenced=upload&&(upload.purpose==='revision'?domain.all(upload.class_id).some((s:any)=>s.id===upload.parent_work_id)&&[...revisions(snapshot,upload.class_id).values()].some(r=>r.version===id):domain.all(upload.class_id).some((s:any)=>s.driveLink?.includes('id='+id)));
         if(!photos||!upload?.committed_at||deleted.some((r:any)=>r.class_id===upload.class_id)||!referenced)return response({ok:false,error:'no_photo'},404);
         const hidden=socialMode&&socialVisibility(snapshot,upload.class_id).get(upload.purpose==='revision'?upload.parent_work_id:upload.submission_id)?.visible===false;
@@ -288,7 +308,7 @@ Deno.serve(async(req)=>{
         if(action==='downloadBundle'){
           const mine=domain.mine(p.studentNorm,cls),rev=revisions(snapshot,cls);
           mine.slice().forEach((w:any)=>{const r=rev.get(w.id);if(r)mine.push({...w,id:w.id+'_revision',title:(w.title||'作品')+' 修改版',driveLink:r.driveLink});});
-          return response(await drive('download',cls,{studentName:p.studentName,submissions:mine},snapshot));
+          return response(await drive('download',cls,{studentName:p.studentName,submissions:mine.map((w:any)=>({...w,driveLink:simulationPhotoLink(snapshot,cls,w.driveLink)}))},snapshot));
         }
         if(!domain.teacher(p,cls))return response({ok:false,error:'unauthorized'});
         if(action==='renameUploads')return response(await drive('rename',cls,{submissions:domain.all(cls)},snapshot));
@@ -321,6 +341,7 @@ Deno.serve(async(req)=>{
       const rawResult=runtime.run(action,p,cls);
       if(action==='teacherUpdateConfig'&&cls===''&&rawResult.ok&&typeof p.teacherPasscode==='string')wb.properties().SCHOOL_ADMIN_DIGEST=managementDigest(p.teacherPasscode,snapshot);
       const result=action==='addSubmission'&&rawResult.workCode?{ok:true,...rawResult}:rawResult;
+      if(action==='home')result.features=domain.config(cls).features||{};
       if(academicMode&&result.ok!==false){
         const effective={...snapshot,sheets:{...snapshot.sheets,...wb.changes()}};
         if(action==='addSubmission'){const w=runtime.all(cls).find((w:any)=>w.id===p.id);if(w)recordSubmission(effective,wb,cls,w);}

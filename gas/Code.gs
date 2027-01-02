@@ -780,7 +780,7 @@ function padSeat(s) {
 // 座號 99 是保留給老師的測試帳號：能用全部的學生端功能，但不屬於任何器材分組、不會被抽給同學評分、
 // 作品不出現在作品牆、它評的分不算進任何分數或「評完」人數。沒有教師密語就不能用（見 authFailed）。
 var TEST_SEAT = '99';
-function isTestNorm(norm) { return seatOfNorm(norm) === TEST_SEAT; }
+function isTestNorm(norm) { return !readConfig().simulation && seatOfNorm(norm) === TEST_SEAT; }
 function dropTestSubs(subs) { return subs.filter(function (s) { return !isTestNorm(s.studentNorm); }); }
 function dropTestReviews(revs) { return revs.filter(function (r) { return !isTestNorm(r.reviewerNorm); }); }
 
@@ -857,7 +857,7 @@ function authFailed(action, payload) {
   if (!field || !payload || !payload[field]) return false;
   var seat = seatOfNorm(payload[field]);
   var teacherOk = !!(payload.teacherPass && checkPasscode({ passcode: payload.teacherPass }));
-  if (seat === TEST_SEAT) return !teacherOk; // 99 號老師測試帳號：一定要帶有效的教師密語，同學不能自己打 99 進來
+  if (seat === TEST_SEAT && !readConfig().simulation) return !teacherOk; // 99 號老師測試帳號：一定要帶有效的教師密語，同學不能自己打 99 進來
   var acct = readAccounts()[seat];
   if (!acct) return false; // 還沒設定密碼的座號維持原本規則
   if (teacherOk) return false;
