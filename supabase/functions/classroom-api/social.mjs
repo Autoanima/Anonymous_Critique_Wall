@@ -30,7 +30,8 @@ export function socialAction(action,p,cls,snapshot,wb,actor,teacher){
  }
  if(action==='socialDismiss'){
   if(!actor)return {ok:false,error:'auth'};const w=g().rows.find(w=>w.id===p.workId);if(!w)return {ok:false,error:'no_work'};
-  const name=prefix(target)+'Dismissed',rows=(snapshot.sheets[name]||[['workId','actor','at']]).filter((r,i)=>!i||r[0]!==w.id||r[1]!==actor);rows.push([w.id,actor,new Date().toISOString()]);writeSheet(wb,name,rows);return {ok:true};
+  if(p.dismissed!==undefined&&typeof p.dismissed!=='boolean')return {ok:false,error:'invalid_dismiss'};
+  const name=prefix(target)+'Dismissed',rows=(snapshot.sheets[name]||[['workId','actor','at']]).filter((r,i)=>!i||r[0]!==w.id||r[1]!==actor);if(p.dismissed!==false)rows.push([w.id,actor,new Date().toISOString()]);writeSheet(wb,name,rows);return {ok:true,dismissed:p.dismissed!==false};
  }
  if(action==='socialLike'){
   if(!actor)return {ok:false,error:'auth'};

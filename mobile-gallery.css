@@ -64,3 +64,29 @@
  .shell-gallery>.footer{padding:10px 0;font-size:11px}
 }
 @media(max-width:360px){.topbar-top .brand{font-size:10px}.topbar-top .portal-bar select{font-size:10px}.topbar-top .header-teacher{padding:4px}.topbar-top .identity-badge{padding:4px}.social-gallery-tools>.btn{padding:4px 5px}.social-gallery-tools>.gallery-icon{width:26px}}
+.social-grid:not(.swipe-deck) .swipe-actions{display:none}
+.swipe-ghost{position:fixed;display:block!important;z-index:9000;pointer-events:none;margin:0!important;box-sizing:border-box;overflow:hidden;animation:swipeGhostExit .2s ease-out forwards;will-change:transform}
+@keyframes swipeGhostExit{from{transform:translateX(var(--swipe-from-x,0px)) rotate(var(--swipe-from-tilt,0deg));opacity:1}to{transform:translateX(var(--swipe-exit-x)) rotate(var(--swipe-exit-tilt));opacity:.3}}
+.swipe-dragging{transform:translateX(var(--swipe-dx,0px)) rotate(var(--swipe-tilt,0deg));will-change:transform;user-select:none}
+.swipe-dragging:after{position:absolute;inset:25% 0 auto;text-align:center;font-size:76px;line-height:1.4;z-index:3;pointer-events:none;filter:drop-shadow(0 3px 5px #0008)}
+.swipe-dragging[data-swipe-direction="love"]:after{content:'♥';color:#ff638e}
+.swipe-dragging[data-swipe-direction="skip"]:after{content:'💔';color:#bcd0dd}
+.swipe-feedback{position:fixed;z-index:10000;top:var(--swipe-feedback-y,42vh);left:50%;transform:translate(-50%,-50%);display:grid;justify-items:center;pointer-events:none;color:#ff638e;filter:drop-shadow(0 4px 10px #0009);animation:swipeFeedbackIn .18s ease-out both}
+.swipe-feedback-symbol{position:relative;width:160px;height:145px}
+.swipe-feedback svg{width:100%;height:100%;overflow:visible;fill:currentColor;stroke:#fff;stroke-width:2;stroke-linejoin:round}
+.swipe-feedback strong{font-size:23px;line-height:1.3;border-radius:999px;background:#172025ed;color:#fff;padding:6px 18px;white-space:nowrap}
+.swipe-feedback-love svg{animation:swipeHeartBeat .8s ease-in-out both}
+.swipe-feedback-skip{color:#9cb8c9}
+.swipe-feedback-skip .heart-half-left{animation:swipeHeartBreakLeft .75s ease-out both;transform-origin:60px 55px}
+.swipe-feedback-skip .heart-half-right{animation:swipeHeartBreakRight .75s ease-out both;transform-origin:60px 55px}
+.swipe-feedback i{position:absolute;left:70px;top:60px;font-style:normal;font-size:24px;animation:swipeHeartSpark .8s ease-out both;--spark-x:-70px;--spark-y:-75px}
+.swipe-feedback i:nth-of-type(2){--spark-x:75px;--spark-y:-80px;animation-delay:.04s}
+.swipe-feedback i:nth-of-type(3){--spark-x:-85px;--spark-y:40px;animation-delay:.08s}
+.swipe-feedback i:nth-of-type(4){--spark-x:85px;--spark-y:45px;animation-delay:.02s}
+@keyframes swipeFeedbackIn{from{opacity:0;transform:translate(-50%,-50%) scale(.65)}to{opacity:1;transform:translate(-50%,-50%) scale(1)}}
+@keyframes swipeHeartBeat{0%{transform:scale(.7)}30%{transform:scale(1.17)}55%{transform:scale(.95)}75%,100%{transform:scale(1)}}
+@keyframes swipeHeartBreakLeft{0%,15%{transform:none}65%,100%{transform:translate(-14px,12px) rotate(-15deg)}}
+@keyframes swipeHeartBreakRight{0%,15%{transform:none}65%,100%{transform:translate(14px,16px) rotate(15deg)}}
+@keyframes swipeHeartSpark{0%{transform:translate(0,0) scale(.2);opacity:0}20%{opacity:1}100%{transform:translate(var(--spark-x),var(--spark-y)) scale(.7);opacity:0}}
+@media(max-width:700px){.swipe-deck:not(.swipe-ghost){display:grid;position:relative;isolation:isolate}.swipe-deck>.social-work{grid-area:1/1;align-self:start;z-index:2}.swipe-deck>.social-work:nth-child(2){display:block;z-index:1;pointer-events:none;transform:scale(.975);opacity:.8;transition:transform .15s,opacity .15s}.swipe-deck:has(.swipe-dragging)>.social-work:nth-child(2){transform:scale(1);opacity:1}.swipe-deck~[data-social-more]{display:none}.swipe-deck .swipe-actions{gap:7px}.swipe-deck .swipe-actions .btn{padding:6px 4px;font-size:12px}.swipe-deck [data-swipe-undo]{flex:.85}}
+@media(prefers-reduced-motion:reduce){.swipe-feedback,.swipe-feedback svg,.swipe-feedback path,.swipe-feedback i{animation:none!important}.swipe-ghost,.swipe-feedback i{display:none!important}.swipe-feedback-skip .heart-half-left{transform:translateX(-10px)}.swipe-feedback-skip .heart-half-right{transform:translateX(10px)}}
