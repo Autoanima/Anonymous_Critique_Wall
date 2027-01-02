@@ -1,7 +1,9 @@
+import {detectCamera} from './camera.mjs';
+import {Buffer} from 'node:buffer';
 // The gateway is intentionally public for login and the public gallery. Every
 // private action is authorized by the migrated classroom credentials below.
 import {SIMULATION_SEATS,isSimulation,validSimulationToken,setupSimulation,simulationPhotoLink} from './simulation.mjs';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { createWorkbook } from './workbook.mjs';
 import { createDomain } from './domain.mjs';
 import { photoStore } from './photos.ts';
@@ -100,6 +102,19 @@ Deno.serve(async(req)=>{
     for(let attempt=0;attempt<10;attempt++){
       const snapshot=await rpc('classroom_snapshot');
       const deleted=await db('classroom_deleted_classes?select=class_id,class_name,deleted_at,purge_after,status,last_error');
+      if(action==='photoAccess'){
+        try{
+          const [raw,sig]=String(p.ticket||'').split('.'),expected=createHmac('sha256',snapshot.properties.AUTH_PEPPER).update(raw).digest('hex');
+          if(!same(sig,expected))return response({ok:false},403);
+          const claim=JSON.parse(Buffer.from(raw,'base64url').toString());
+          if(claim.exp<Date.now()||claim.epoch!==(snapshot.properties.PHOTO_EPOCH||'')||deleted.some((c:any)=>c.class_id===claim.cls))return response({ok:false},403);
+          const u=(await db('classroom_uploads?id=eq.'+encodeURIComponent(claim.id)))?.[0];
+          const works=socialWorks(snapshot,claim.cls),referenced=u&&(u.purpose==='revision'?[...revisions(snapshot,claim.cls).values()].some(r=>r.version===u.id):works.some(w=>w.driveLink.includes('id='+u.id)));
+          if(!u?.committed_at||u.class_id!==claim.cls||!referenced||(!claim.hidden&&socialVisibility(snapshot,claim.cls).get(u.parent_work_id||u.submission_id)?.visible===false))return response({ok:false},403);
+          const store=photoStore(snapshot.properties,(a,b,egress=0)=>rpc('classroom_photo_meter',{a,b,egress}));
+          if(!store||!await rpc('classroom_photo_meter',{a:0,b:1,egress:u.bytes}))return response({ok:false},429);return response({ok:true,key:'photos/'+u.object_key});
+        }catch(error){if(error instanceof Error&&error.message==='photo_quota_reached')return response({ok:false},429);return response({ok:false},403);}
+      }
       const admin=isAdmin(p.adminToken,snapshot);
       const wb=createWorkbook(snapshot),domain=createDomain(wb.services,{backup:(s:string)=>wb.backup(s),admin});
       const administrative=(value:unknown,status=200)=>Response.json(value,{status,headers:cors});
@@ -175,6 +190,12 @@ Deno.serve(async(req)=>{
         const key=createHash('sha256').update('teacher-fail|'+cls+'|'+(req.headers.get('x-forwarded-for')||'')).digest('hex');
         if(!await rpc('classroom_rate_limit',{rate_key:key,max_count:20,window_seconds:600}))return response({ok:false,error:'locked'});
       }
+      if(action==='teacherLogout'){
+        if(!admin&&!domain.teacher({passcode:credential},cls))return response({ok:false,error:'auth'},403);
+        snapshot.properties.ADMIN_SESSION_EPOCH=crypto.randomUUID();snapshot.properties.PHOTO_EPOCH=crypto.randomUUID();
+        if(await rpc('classroom_commit',{expected_revision:snapshot.revision,changed_sheets:{},new_properties:snapshot.properties,backup_label:null}))return response({ok:true});continue;
+      }
+      if(['gallery','honors','socialGallery','socialHonors','academicWork','photo'].includes(action)&&!admin&&!domain.teacher({passcode:credential},cls)&&!(p.studentNorm&&authorizeOwner(domain,snapshot,'getMySubmissions',p,cls)))return response({ok:false,error:'auth'},403);
       const socialMode=snapshot.properties.SOCIAL_ONLY==='1';
       const academicMode=snapshot.properties.ACADEMIC_ENABLED==='1';
       if(academicMode&&(action==='equipmentGet'||action.startsWith('equipment')||action.startsWith('academic'))){recordEquipment(snapshot,wb,cls,domain.equipmentState(cls));}
@@ -253,6 +274,11 @@ Deno.serve(async(req)=>{
           cfg.academicPolicy.assignments=Object.fromEntries(p.assignments.map((a:string)=>[a,previous.academicPolicy?.assignments?.[a]||{open:true,openAt:new Date().toISOString()}]));
           writeSheet(wb,(cls?cls+'_':'')+'Config',[['json'],[JSON.stringify(cfg)]]);value={ok:true};
         }else value=socialAction(action,p,cls,snapshot,wb,actor,teacher);
+        if(value?.rows&&action==='socialGallery'){
+          const uploads=await db('classroom_uploads?class_id=eq.'+encodeURIComponent(target)+'&select=id,submission_id,parent_work_id,camera');
+          value.rows.forEach((w:any)=>{w.camera=uploads.find((u:any)=>w.revisionVersion?u.id===w.revisionVersion:u.submission_id===w.id)?.camera||null;});
+        }
+
         if(!value)return response({ok:false,error:'unknown_action'},400);
         if(!wb.dirty())return response(value);
         if(await rpc('classroom_commit_request',{expected_revision:snapshot.revision,changed_sheets:wb.changes(),new_properties:wb.properties(),backup_label:null,request_id:requestId,fingerprint,result:{...value,_requestClass:cls},finalize_upload:null}))return response(value);
@@ -264,19 +290,18 @@ Deno.serve(async(req)=>{
       if(!domain.teacher({passcode:p.passcode||p.teacherPass},cls)&&((featureFlags.groupEquipment===false&&['equipmentGroupChange','equipmentWaive'].includes(action))||(featureFlags.equipmentReturn===false&&action==='equipmentReportReturned')))return response({ok:false,error:'feature_disabled'},403);
       const photos=photoStore(snapshot.properties,(a,b,egress=0)=>rpc('classroom_photo_meter',{a,b,egress}));
       if(action==='photo'){
-        const id=url.searchParams.get('id')||'';
+        const id=url.searchParams.get('id')||p.id||'';
         if(!/^[0-9a-f-]{36}$/.test(id))return response({ok:false,error:'no_photo'},404);
         const upload=(await db('classroom_uploads?id=eq.'+id))?.[0];
         if(upload&&isSimulation(snapshot,upload.class_id)&&deleted.some((c:any)=>c.class_id===socialConfig(snapshot,upload.class_id).simulationSource))return response({ok:false,error:'no_photo'},404);
-        if(upload&&isSimulation(snapshot,upload.class_id)&&(url.searchParams.get('simClass')!==upload.class_id||!validSimulationToken(snapshot,upload.class_id,url.searchParams.get('simAsset'),'photo')))return response({ok:false,error:'no_photo'},404);
+        if(upload&&isSimulation(snapshot,upload.class_id)&&(cls!==upload.class_id||!validSimulationToken(snapshot,upload.class_id,p.simulationToken)))return response({ok:false,error:'no_photo'},404);
         const referenced=upload&&(upload.purpose==='revision'?domain.all(upload.class_id).some((s:any)=>s.id===upload.parent_work_id)&&[...revisions(snapshot,upload.class_id).values()].some(r=>r.version===id):domain.all(upload.class_id).some((s:any)=>s.driveLink?.includes('id='+id)));
         if(!photos||!upload?.committed_at||deleted.some((r:any)=>r.class_id===upload.class_id)||!referenced)return response({ok:false,error:'no_photo'},404);
         const hidden=socialMode&&socialVisibility(snapshot,upload.class_id).get(upload.purpose==='revision'?upload.parent_work_id:upload.submission_id)?.visible===false;
         if(hidden&&!admin&&!(cls===upload.class_id&&authorizeOwner(domain,snapshot,'getMySubmissions',p,cls)&&norm(p.studentNorm)===upload.owner_norm)&&!domain.teacher({passcode:credential},upload.class_id))return response({ok:false,error:'no_photo'},404);
-        const image=await photos.read(upload.object_key,upload.bytes);
-        const headers:any={...cors,'Content-Type':'image/jpeg','Cache-Control':'private,max-age=3600'};
-        const name=url.searchParams.get('download');if(name)headers['Content-Disposition']='attachment; filename="'+name.replace(/[^A-Za-z0-9._-]/g,'_')+'"';
-        return new Response(image.body,{headers});
+        const raw=Buffer.from(JSON.stringify({id,cls:upload.class_id,hidden:!!hidden,epoch:snapshot.properties.PHOTO_EPOCH||'',exp:Date.now()+300000})).toString('base64url');
+        const ticket=raw+'.'+createHmac('sha256',snapshot.properties.AUTH_PEPPER).update(raw).digest('hex');
+        return response({ok:true,url:'https://acw-photos.autoanima.workers.dev/?ticket='+ticket});
       }
       const replay=(await db('classroom_requests?id=eq.'+encodeURIComponent(requestId)))?.[0];
       if(replay){if(replay.fingerprint!==fingerprint)return response({ok:false,error:'request_id_conflict'},409);const clean={...replay.response};delete clean._requestClass;return response(clean);}
@@ -301,14 +326,15 @@ Deno.serve(async(req)=>{
         const bytes=Uint8Array.from(atob(p.imageBase64),c=>c.charCodeAt(0));
         if(bytes.length!==upload.bytes||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255)return response({ok:false,error:'invalid_photo'},400);
         await photos.upload(upload.object_key,bytes);
-        await db('classroom_uploads?id=eq.'+p.uploadId,{received_at:new Date().toISOString()},'PATCH');
+        await db('classroom_uploads?id=eq.'+p.uploadId,{received_at:new Date().toISOString(),camera:detectCamera(bytes,p.captureDevice)},'PATCH');
         return response({ok:true});
       }
       if(bridgeActions.has(action)){
         if(action==='downloadBundle'){
           const mine=domain.mine(p.studentNorm,cls),rev=revisions(snapshot,cls);
           mine.slice().forEach((w:any)=>{const r=rev.get(w.id);if(r)mine.push({...w,id:w.id+'_revision',title:(w.title||'作品')+' 修改版',driveLink:r.driveLink});});
-          return response(await drive('download',cls,{studentName:p.studentName,submissions:mine.map((w:any)=>({...w,driveLink:simulationPhotoLink(snapshot,cls,w.driveLink)}))},snapshot));
+          const downloads=mine.map((w:any)=>{const id=String(w.driveLink||'').match(/[?&]id=([0-9a-f-]{36})/)?.[1];if(!id)return w;const raw=Buffer.from(JSON.stringify({id,cls,hidden:true,epoch:snapshot.properties.PHOTO_EPOCH||'',exp:Date.now()+300000})).toString('base64url');return {...w,driveLink:'https://acw-photos.autoanima.workers.dev/?ticket='+raw+'.'+createHmac('sha256',snapshot.properties.AUTH_PEPPER).update(raw).digest('hex')};});
+          return response(await drive('download',cls,{studentName:p.studentName,submissions:downloads},snapshot));
         }
         if(!domain.teacher(p,cls))return response({ok:false,error:'unauthorized'});
         if(action==='renameUploads')return response(await drive('rename',cls,{submissions:domain.all(cls)},snapshot));

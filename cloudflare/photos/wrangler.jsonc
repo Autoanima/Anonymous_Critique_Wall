@@ -1,0 +1,7 @@
+{
+ "name":"acw-photos",
+ "main":"worker.mjs",
+ "compatibility_date":"2027-01-02",
+ "r2_buckets":[{"binding":"PHOTOS","bucket_name":"anonymous-critique-wall-photos"}],
+ "observability":{"enabled":true}
+}
