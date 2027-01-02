@@ -12,7 +12,7 @@ export function simulationView(snapshot,cls){
  sheets[pre+'Config']=[['json'],[JSON.stringify({...cfg,className:original.className,assignments:original.assignments,assignmentDescriptions:original.assignmentDescriptions,features:original.features,classSchedule:original.classSchedule,academicPolicy:original.academicPolicy})]];
  const own=(snapshot.sheets[pre+'Submissions']||[['id']]);
  sheets[pre+'Submissions']=[snapshot.sheets[src+'Submissions']?.[0]||own[0],...(snapshot.sheets[src+'Submissions']||[]).slice(1).filter(r=>!SIMULATION_SEATS.includes(String(r[2]))),...own.slice(1).filter(r=>SIMULATION_SEATS.includes(String(r[2])))];
- for(const name of ['Likes','Dismissed','PeerFeedback','TeacherFeedback','WorkRevisions','RevisionViews','Visibility','Announcements']){
+ for(const name of ['Likes','Dismissed','PeerFeedback','TeacherFeedback','WorkRevisions','RevisionViews','Visibility','Announcements','WorkRotations']){
   const real=snapshot.sheets[src+name]||[],privateRows=snapshot.sheets[pre+name]||[];
   if(!real.length)continue;const seen=new Set();sheets[pre+name]=[real[0],...[...real.slice(1),...privateRows.slice(1)].filter(r=>{const key=JSON.stringify(r);if(seen.has(key))return false;seen.add(key);return true;})];
  }

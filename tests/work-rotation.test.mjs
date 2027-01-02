@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {createWorkbook} from '../supabase/functions/classroom-api/workbook.mjs';
+import {socialAction,gallery} from '../supabase/functions/classroom-api/social.mjs';
+import {publicWorks} from '../supabase/functions/classroom-api/academic.mjs';
+const snapshot={properties:{},sheets:{Config:[['json'],[JSON.stringify({assignments:['作業']})]],Submissions:[['id','name','seat','norm','code','title','link','at','assignment'],['w','同學','1','1::同學','code','','https://example.test/1',1,'作業']]}};
+const run=(p,actor='student||1',teacher=false)=>{const wb=createWorkbook(snapshot);return {result:socialAction('socialRotate',{workId:'w',studentNorm:'1::同學',version:'original',degrees:90,...p},'',snapshot,wb,actor,teacher),wb};};
+assert.equal(run({},'student||2').result.error,'auth');assert.equal(run({},'teacher|',true).result.error,'auth');assert.equal(run({studentNorm:'2::冒名'}).result.error,'auth');assert.equal(run({galleryClass:'other'}).result.error,'auth');assert.equal(run({degrees:45}).result.error,'invalid_rotation');assert.equal(run({version:'outdated'}).result.error,'version_changed');
+const {result,wb}=run({});assert(result.ok);assert.deepEqual(Object.keys(wb.changes()),['WorkRotations']);const updated={...snapshot,sheets:{...snapshot.sheets,...wb.changes()}};assert.equal(gallery(updated,'').rows[0].rotation,90);assert.equal(updated.sheets.Submissions[1][6],snapshot.sheets.Submissions[1][6]);
+const revised={...updated,sheets:{...updated.sheets,WorkRevisions:[['id','link','version','at'],['w','https://example.test/revised','revision1',new Date().toISOString()]]}};
+assert.equal(gallery(revised,'').rows[0].rotation,0);
+const revisionBook=createWorkbook(revised);
+assert.equal(socialAction('socialRotate',{workId:'w',studentNorm:'1::同學',version:'original',degrees:180},'',revised,revisionBook,'student||1',false).error,'version_changed');
+assert(socialAction('socialRotate',{workId:'w',studentNorm:'1::同學',version:'revision1',degrees:270},'',revised,revisionBook,'student||1',false).ok);
+const rotatedRevision={...revised,sheets:{...revised.sheets,...revisionBook.changes()}},work=publicWorks(rotatedRevision,'')[0];
+assert.equal(work.rotation,270);assert.equal(work.originalRotation,90);assert.equal(work.driveLink,'https://example.test/revised');
+console.log('PASS: only authenticated author can rotate, angles/version checked, direction is shared in gallery and original image link remains intact.');
