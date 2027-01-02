@@ -13,11 +13,23 @@ Deployment must remain on Workers Free and Supabase Free. No paid bindings,
 photo access, storage, or database permissions are needed. Four probes per day
 are approximately 120–124 probes per month, plus manual test runs.
 
-Configure a Cloudflare Workers Issues/Monitor notification for this Worker and
-test delivery separately. Logging an error alone does not deliver a notice.
-Also monitor for absent scheduled executions; a failed/disabled Cron may not
-produce an exception. Notification setup and live Cron execution must be
-verified before calling deployment complete.
+Deployment verified on 2027-01-02:
+- Active Worker version `489bc98c`; manual scheduled-event test logged
+  `database_health_ok`.
+- Cron saved in Production; next scheduled event shown as 2027-01-02 12:17 UTC.
+  Its first automatic execution has not yet occurred at verification time.
+- Cloudflare Monitor `Supabase database check failed`, ID
+  `1635529a0324427cb1ee3e50ae9b3a8a`, enabled; checks Workers Logs every minute,
+  filters scriptName `acw-supabase-monitor` and level `error`, count >= 1,
+  one-minute averaging window, repeat interval one hour.
+- Email destination is the Cloudflare account owner's address. A built-in test
+  notification was submitted; inbox delivery has not been independently verified.
+- Workers and Observability both show Free / Current plan. No upgrade made.
+
+Logging alone does not deliver a notice. The monitor above supplies delivery.
+A disabled/missing Cron or exhausted telemetry allowance may not generate an
+error log and is not covered by this error-only monitor. Supabase's own pause
+warning email should remain enabled.
 
 Free-plan pausing remains Supabase's decision. Activity reduces the risk but
 does not guarantee the project will stay active or resume a paused project.
