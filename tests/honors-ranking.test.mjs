@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {honorRanking,classStudentCount} from '../supabase/functions/classroom-api/social.mjs';
+const work=(id,studentSeat,likes,createdAt,extra={})=>({id,studentSeat:String(studentSeat),studentName:'同學'+studentSeat,assignment:'A',driveLink:'https://example.test/photo.jpg',likes,createdAt,...extra});
+const distributed=[work('a',1,1,1),work('b',2,1,2),work('c',3,1,3),work('zero',4,0,0)];
+assert.deepEqual(honorRanking(distributed,'A',10).top.map(w=>w.id),['a','b','c'],'three total likes across separate works unlock the board');assert.equal(honorRanking(distributed.slice(0,2),'A',10).top.length,0);
+const rows=[work('later',1,5,'2027-01-02T10:00:00Z'),work('earlier',1,5,'2027-01-02T09:00:00Z'),work('highest',2,8,50),work('rank3',3,5,'2027-01-02T09:30:00Z'),...Array.from({length:6},(_,i)=>work('other'+i,i+4,4-i*.5,60+i)),work('recommended',10,0,99,{recommended:true}),work('zero',11,0,1),work('returned',12,100,0,{returned:{}}),work('B',13,2,0,{assignment:'B'})];
+const expected=honorRanking(rows,'A',11);assert.equal(expected.limit,6);assert.deepEqual(expected.top.map(w=>w.id),['recommended','highest','earlier','rank3','other0','other1']);assert.equal(new Set(expected.top.map(w=>w.studentSeat)).size,6);assert(!expected.top.some(w=>['zero','returned','later'].includes(w.id)));
+const snapshot={sheets:{Config:[['json'],['{}']],Equipment:[['json'],[JSON.stringify({groups:[{members:[...Array.from({length:11},(_,i)=>({seat:i+1})),{seat:99},{seat:100}]}]})]],Accounts:[['seat'],['101']]}};assert.equal(classStudentCount(snapshot,''),11);
+const listeners={},window={},document={addEventListener(k,f){(listeners[k]??=[]).push(f);},querySelector(){return null;}};
+vm.runInNewContext(fs.readFileSync('social-ui.js','utf8'),{window,document,localStorage:{getItem:()=>null},queueMicrotask(){},CSS:{escape:x=>x},setTimeout});
+const ui=window.SocialUI.create({classId:()=>'',identity:()=> '20::觀眾',teacher:()=>false,teacherPass:()=>'',className:()=>'',render(){},notify(){},image:()=>'<div class="preview-frame"><img alt="作品"></div>',request:async action=>action==='publicClasses'?{classes:[]}:{ok:true,studentCount:11,assignments:['A','B'],rows:structuredClone(rows)}});
+await ui.load();const ids=html=>[...html.matchAll(/data-honor-open="([^"]+)"/g)].map(m=>m[1]);let html=ui.honorsHtml();assert.deepEqual(ids(html),expected.top.slice(0,3).map(w=>w.id));assert(html.includes('honors-strip'));assert(!html.includes('podium'));assert(html.includes('同學'));assert(html.includes('data-honors-more="A"'));assert(!html.includes('data-honors-more="B"'));
+const more={dataset:{honorsMore:'A'}},event={target:{closest:q=>q==='[data-honors-more]'?more:null}};await Promise.all((listeners.click||[]).map(f=>f(event)));html=ui.honorsHtml();assert.deepEqual(ids(html),expected.top.map(w=>w.id));assert(html.includes('收合'));
+await Promise.all((listeners.click||[]).map(f=>f(event)));assert.equal(ids(ui.honorsHtml()).length,3);
+console.log('PASS: assignment-wide three-like threshold, one representative per student, vote/time tie ordering, teacher pin, zero/returned exclusion, half-class limit, matching frontend ranking and top-three/more horizontal photo cards.');

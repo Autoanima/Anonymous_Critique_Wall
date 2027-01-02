@@ -3,6 +3,7 @@ const listeners={},window={},document={addEventListener(type,fn){listeners[type]
 let teacher=true,fail=false,invalidated=0;
 const rows=['w1','w2'].map(id=>({id,studentSeat:'1',studentName:'學生',assignment:'作業',likes:0,revisionVersion:null,discussion:{grade:{score:90,note:'原評語'}}}));
 const ctx=vm.createContext({window,document,localStorage:{getItem:()=> '0'},queueMicrotask,FormData:class{constructor(f){this.fields=f.fields;}get(k){return this.fields[k];}}});
+vm.runInContext(fs.readFileSync('teacher-score-picker.js','utf8'),ctx);
 vm.runInContext(fs.readFileSync('social-ui.js','utf8'),ctx);
 const ui=window.SocialUI.create({classId:()=>'',identity:()=>'',teacher:()=>teacher,teacherPass:()=> 'fixture',className:()=> '測試',image:()=>'<img>',render(){},notify(){},onGradeSaved(){invalidated++;},async request(action,p){calls.push({action,p});if(action==='academicScoreWork')return fail?{ok:false,error:'work_changed'}:{ok:true};if(action==='publicClasses')return {classes:[{id:'',name:'測試'}]};return {rows:structuredClone(rows),assignments:['作業']};}});
 function form(id,score,note){const button={disabled:false,isConnected:true},status={textContent:''};const f={dataset:{socialTeacherScore:id,version:'original'},fields:{score,note},matches:()=>true,hasAttribute:k=>k==='data-social-teacher-score',querySelector:k=>k==='[type=submit]'?button:k==='[role=status]'?status:{value:k==='[name=score]'?score:note}};return f;}
