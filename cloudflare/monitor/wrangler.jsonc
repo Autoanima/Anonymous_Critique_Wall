@@ -1,0 +1,8 @@
+{
+  "name": "acw-supabase-monitor",
+  "main": "worker.mjs",
+  "compatibility_date": "2027-01-02",
+  "account_id": "13b95086e1e7d488e8d14cba03cf3b4a",
+  "triggers": { "crons": ["17 0,6,12,18 * * *"] },
+  "observability": { "enabled": true }
+}
