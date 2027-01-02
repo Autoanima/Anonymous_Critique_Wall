@@ -1,4 +1,6 @@
 import {detectCamera} from './camera.mjs';
+import {detectFingerprint} from './photo-decode.ts';
+import {indexedPhotos,duplicateReport,recordPhotoCheck,legacyPhotoUrl} from './photo-checks.mjs';
 import {Buffer} from 'node:buffer';
 // The gateway is intentionally public for login and the public gallery. Every
 // private action is authorized by the migrated classroom credentials below.
@@ -197,6 +199,33 @@ Deno.serve(async(req)=>{
         snapshot.properties.ADMIN_SESSION_EPOCH=crypto.randomUUID();snapshot.properties.PHOTO_EPOCH=crypto.randomUUID();
         if(await rpc('classroom_commit',{expected_revision:snapshot.revision,changed_sheets:{},new_properties:snapshot.properties,backup_label:null}))return response({ok:true});continue;
       }
+      if(['teacherPhotoDuplicates','teacherPhotoScan'].includes(action)){
+        if(p.viewAsStudent===true||!admin&&!domain.teacher({passcode:credential},cls))return response({ok:false,error:'auth'},403);
+        if(p.galleryClass!==undefined&&p.galleryClass!==cls)return response({ok:false,error:'own_class_required'},403);
+        const source=simulation?socialConfig(snapshot,cls).simulationSource:null,uploads=await db('classroom_uploads?class_id=eq.'+encodeURIComponent(cls)+'&select=id,class_id,object_key,bytes,fingerprint,committed_at');
+        if(source!==null)uploads.push(...await db('classroom_uploads?class_id=eq.'+encodeURIComponent(source)+'&select=id,class_id,object_key,bytes,fingerprint,committed_at'));
+        let indexed=indexedPhotos(snapshot,cls,uploads),report=()=>({...duplicateReport(indexed,p.limit),nextKey:indexed.find((x:any)=>!x.fingerprint)?.key||null,retryKey:indexed.find((x:any)=>x.fingerprint&&x.fingerprint.status!=='ok')?.key||null});
+        if(action==='teacherPhotoDuplicates')return response(report());
+        if(!await rpc('classroom_rate_limit',{rate_key:'photo-scan|'+cls,max_count:90,window_seconds:60}))return response({ok:false,error:'scan_rate_limit'},429);
+        const usage=await rpc('classroom_admin_usage');if(usage.databaseBytes>=390000000)return response({ok:false,error:'photo_quota_reached'},429);
+        const next=indexed.find((x:any)=>p.photoKey?x.key===p.photoKey:!x.fingerprint);
+        if(!next||next.fingerprint&&!p.retry)return response(report());
+        let fingerprintValue:any;
+        if(external?.photoKey===next.key)fingerprintValue=external.fingerprint;
+        else{
+          try{
+            let bytes:Uint8Array;
+            if(next.upload){const store=photoStore(snapshot.properties,(a,b,egress=0)=>rpc('classroom_photo_meter',{a,b,egress}));if(!store)throw Error('storage_unavailable');const fetched=await store.read(next.upload.object_key,next.upload.bytes);bytes=await limitedPhotoBytes(fetched,5000000);}
+            else{const legacy=legacyPhotoUrl(next.driveLink);if(!legacy)throw Error('legacy_photo_unavailable');if(!await rpc('classroom_photo_meter',{a:0,b:1,egress:2000000}))throw Error('photo_quota_reached');bytes=await fetchLegacyPhoto(legacy);}
+            fingerprintValue={...detectFingerprint(bytes),source:next.upload?'original':'preview'};
+          }catch(error){if(error instanceof Error&&error.message==='photo_quota_reached')throw error;fingerprintValue={v:1,status:'unavailable',reason:'photo_unavailable'};}
+          external={photoKey:next.key,fingerprint:fingerprintValue};
+        }
+        if(next.upload?.class_id===cls){await db('classroom_uploads?id=eq.'+next.upload.id,{fingerprint:fingerprintValue},'PATCH');next.fingerprint=fingerprintValue;return response(report());}
+        recordPhotoCheck(snapshot,wb,cls,next,fingerprintValue);
+        if(await rpc('classroom_commit',{expected_revision:snapshot.revision,changed_sheets:wb.changes(),new_properties:wb.properties(),backup_label:null})){next.fingerprint=fingerprintValue;return response(report());}
+        continue;
+      }
       if(['gallery','honors','socialGallery','socialHonors','academicWork','photo'].includes(action)&&!admin&&!domain.teacher({passcode:credential},cls)&&!(p.studentNorm&&authorizeOwner(domain,snapshot,'getMySubmissions',p,cls)))return response({ok:false,error:'auth'},403);
       const socialMode=snapshot.properties.SOCIAL_ONLY==='1';
       const academicMode=snapshot.properties.ACADEMIC_ENABLED==='1';
@@ -329,7 +358,7 @@ Deno.serve(async(req)=>{
         const bytes=Uint8Array.from(atob(p.imageBase64),c=>c.charCodeAt(0));
         if(bytes.length!==upload.bytes||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255)return response({ok:false,error:'invalid_photo'},400);
         await photos.upload(upload.object_key,bytes);
-        await db('classroom_uploads?id=eq.'+p.uploadId,{received_at:new Date().toISOString(),camera:detectCamera(bytes,p.captureDevice)},'PATCH');
+        await db('classroom_uploads?id=eq.'+p.uploadId,{received_at:new Date().toISOString(),camera:detectCamera(bytes,p.captureDevice),fingerprint:detectFingerprint(bytes)},'PATCH');
         return response({ok:true});
       }
       if(bridgeActions.has(action)){
@@ -375,7 +404,7 @@ Deno.serve(async(req)=>{
         const effective={...snapshot,sheets:{...snapshot.sheets,...wb.changes()}};
         if(action==='addSubmission'){const w=runtime.all(cls).find((w:any)=>w.id===p.id);if(w)recordSubmission(effective,wb,cls,w);}
         if(action==='deleteSubmission'&&result.ok){
-          for(const name of ['WorkRevisions','WorkGrades','RevisionViews','TeacherFeedback']){const key=(cls?cls+'_':'')+name,rows=effective.sheets[key];if(rows)writeSheet(wb,key,rows.filter((r:any,i:number)=>!i||r[0]!==p.id));}
+          for(const name of ['WorkRevisions','WorkGrades','RevisionViews','TeacherFeedback','PhotoChecks','WorkRotations']){const key=(cls?cls+'_':'')+name,rows=effective.sheets[key];if(rows)writeSheet(wb,key,rows.filter((r:any,i:number)=>!i||r[0]!==p.id));}
         }
         if(action==='equipmentSetAttendance')recordAttendance(effective,wb,cls,result.equipment);
         if(action.startsWith('equipment'))recordEquipment(effective,wb,cls,runtime.equipmentState(cls),Date.now(),action==='equipmentSeek'?Number(p.minutes)*60000:null);
@@ -400,3 +429,5 @@ Deno.serve(async(req)=>{
   }
 });
 function canonicalAssignment(a:unknown){const s=String(a??'').trim();return s!==''&&!isNaN(Number(s))?String(Number(s)):s;}
+async function limitedPhotoBytes(r:Response,limit:number){if(!r.ok||!r.headers.get('content-type')?.startsWith('image/')||Number(r.headers.get('content-length')||0)>limit)throw Error('photo_unavailable');const reader=r.body?.getReader();if(!reader)throw Error('photo_unavailable');const chunks:Uint8Array[]=[];let size=0;try{while(true){const item=await reader.read();if(item.done)break;size+=item.value.length;if(size>limit)throw Error('photo_too_large');chunks.push(item.value);}}finally{await reader.cancel();}const bytes=new Uint8Array(size);let offset=0;chunks.forEach(c=>{bytes.set(c,offset);offset+=c.length;});return bytes;}
+async function fetchLegacyPhoto(initial:string){let target=initial;for(let hop=0;hop<5;hop++){const u=new URL(target);if(u.protocol!=='https:'||!['drive.google.com','docs.google.com','lh3.google.com'].includes(u.hostname)&&!u.hostname.endsWith('.googleusercontent.com'))throw Error('photo_unavailable');const r=await fetch(target,{redirect:'manual',headers:{Accept:'image/jpeg'},signal:AbortSignal.timeout(12000)});if([301,302,303,307,308].includes(r.status)){const location=r.headers.get('location');await r.body?.cancel();if(!location)throw Error('photo_unavailable');target=new URL(location,target).toString();continue;}return limitedPhotoBytes(r,2000000);}throw Error('photo_unavailable');}
