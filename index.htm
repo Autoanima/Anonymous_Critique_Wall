@@ -611,7 +611,7 @@ var clsId = (function(){ try{ return localStorage.getItem('crit.cls') || memCls;
 try{var initialParams=new URLSearchParams(location.search),savedDefault=localStorage.getItem('crit.defaultClass@'+apiUrl);clsId=ClassroomPortal.initialClass({explicit:initialParams.has('cls'),query:initialParams.get('cls')||'',defaultClass:savedDefault===null?null:JSON.parse(savedDefault).id,lastClass:clsId});localStorage.setItem('crit.cls',clsId);}catch(e){}
 var simulationState=(function(){try{var v=JSON.parse(sessionStorage.getItem('crit.simulation@'+apiUrl+'@'+clsId)||'null');return v&&Number(String(v.simulationToken).split('.')[0])>Date.now()?v:null;}catch(e){return null;}})();
 function requestClassId(action){return simulationState&&!['publicClasses','simulationOpen','verifySchoolAdmin'].includes(action)?simulationState.classId:clsId;}
-function simulationPayload(action,p){p=p||{};if(simulationState&&!['publicClasses','simulationOpen','verifySchoolAdmin'].includes(action)){p.simulationToken=simulationState.simulationToken;if(p.galleryClass===clsId)p.galleryClass=simulationState.classId;}return p;}
+function simulationPayload(action,p){p=p||{};if(simulationState&&!['publicClasses','simulationOpen','verifySchoolAdmin'].includes(action)){p.simulationToken=simulationState.simulationToken;if(getRole()!=='teacher'){delete p.teacherPass;delete p.adminToken;}if(p.galleryClass===clsId)p.galleryClass=simulationState.classId;}return p;}
 function featureEnabled(name){return !homeStats||!homeStats.features||homeStats.features[name]!==false;}
 async function enterSimulation(seat,knownPass){
  var previousSimulation=simulationState;
@@ -945,13 +945,13 @@ function apiGet(action, payload){
     var tk = getToken();
     if(tk) payload.token = tk;
     var tp = teacherAuthPasscode();
-    if(tp) payload.teacherPass = tp;
+    if(tp&&!(simulationState&&getRole()!=='teacher'))payload.teacherPass=tp;
   }
   var backend=window.ClassroomBackend&&ClassroomBackend.endpoint(apiUrl);
   if(backend){
     payload=simulationPayload(action,payload||{});
     if(portal&&(payload.passcode||payload.teacherPass)&&portal.adminAuthorized())payload.adminToken=portal.adminToken();
-    if(action==='equipmentReportReturned'||action==='equipmentWaive'){payload.studentNorm=identityNorm();payload.token=getToken();payload.teacherPass=teacherAuthPasscode();}
+    if(action==='equipmentReportReturned'||action==='equipmentWaive'){payload.studentNorm=identityNorm();payload.token=getToken();payload.teacherPass=simulationState&&getRole()!=='teacher'?undefined:teacherAuthPasscode();}
     return ClassroomBackend.request(backend,action||'home',payload,requestClassId(action)).then(function(json){if(json&&json.error==='unauthorized'&&payload.adminToken&&portal)portal.clearAdmin();if(json&&json.error==='auth'){handleAuthFailure();throw Error('請重新登入');}if(json&&Array.isArray(json.assignments))assignmentsList=json.assignments;return json;});
   }
   var qs = 'action=' + encodeURIComponent(action || 'home');
