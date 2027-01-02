@@ -4,6 +4,21 @@ import {readConfig,writeSheet} from './social.mjs';
 export const SIMULATION_SEATS=['99','100','101','102','103'];
 const mac=(s,m)=>createHmac('sha256',s.properties.AUTH_PEPPER).update(m).digest('hex');
 export const isSimulation=(s,c)=>readConfig(s,c).simulation===true;
+// Real classmates are readable, while all mutations stay in the private class.
+export function simulationView(snapshot,cls){
+ if(!isSimulation(snapshot,cls))return snapshot;
+ const cfg=readConfig(snapshot,cls),source=cfg.simulationSource,pre=cls+'_',src=source?source+'_':'',sheets={...snapshot.sheets};
+ const original=readConfig(snapshot,source);
+ sheets[pre+'Config']=[['json'],[JSON.stringify({...cfg,className:original.className,assignments:original.assignments,assignmentDescriptions:original.assignmentDescriptions,features:original.features,classSchedule:original.classSchedule,academicPolicy:original.academicPolicy})]];
+ const own=(snapshot.sheets[pre+'Submissions']||[['id']]);
+ sheets[pre+'Submissions']=[snapshot.sheets[src+'Submissions']?.[0]||own[0],...(snapshot.sheets[src+'Submissions']||[]).slice(1).filter(r=>!SIMULATION_SEATS.includes(String(r[2]))),...own.slice(1).filter(r=>SIMULATION_SEATS.includes(String(r[2])))];
+ for(const name of ['Likes','Dismissed','PeerFeedback','TeacherFeedback','WorkRevisions','RevisionViews','Visibility','Announcements']){
+  const real=snapshot.sheets[src+name]||[],privateRows=snapshot.sheets[pre+name]||[];
+  if(!real.length)continue;const seen=new Set();sheets[pre+name]=[real[0],...[...real.slice(1),...privateRows.slice(1)].filter(r=>{const key=JSON.stringify(r);if(seen.has(key))return false;seen.add(key);return true;})];
+ }
+ try{const real=JSON.parse(snapshot.sheets[src+'Equipment'][1][0]),privateEq=JSON.parse(snapshot.sheets[pre+'Equipment'][1][0]);const groups=(privateEq.groups||[]).filter(g=>(g.members||[]).every(m=>SIMULATION_SEATS.includes(String(m.seat)))).map((g,i)=>({...g,name:String.fromCharCode(65+(real.groups||[]).length+i)}));sheets[pre+'Equipment']=[['json'],[JSON.stringify({...real,groups:[...(real.groups||[]),...groups]})]];}catch{}
+ return {...snapshot,sheets};
+}
 export function simulationToken(s,c,kind='session',now=Date.now()){
  const exp=now+12*3600000,cfg=readConfig(s,c);return exp+'.'+mac(s,'simulation|'+kind+'|'+c+'|'+exp+'|'+cfg.simulationOwnerDigest);
 }

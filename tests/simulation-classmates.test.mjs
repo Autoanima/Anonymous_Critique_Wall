@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import {createWorkbook} from '../supabase/functions/classroom-api/workbook.mjs';
+import {setupSimulation,simulationView} from '../supabase/functions/classroom-api/simulation.mjs';
+import {gallery,socialAction} from '../supabase/functions/classroom-api/social.mjs';
+const cfg={className:'本班',teacherPasscode:'Teacher123',assignments:['作業'],features:{groupEquipment:true}},head=['id','name','seat','norm','code','title','link','createdAt','assignment'];
+const initial={revision:0,properties:{AUTH_PEPPER:'fixture'},sheets:{Config:[['json'],[JSON.stringify(cfg)]],Submissions:[head,['real','同學','1','1::同學','real-code','','https://example.test/real',Date.now(),'作業']],Equipment:[['json'],[JSON.stringify({groups:[{name:'A',members:[{seat:'1',name:'同學'}]}],elapsedMs:1234})]]}};
+const wb=createWorkbook(initial),r=setupSimulation(initial,wb,'','Teacher123'),snapshot={...initial,sheets:{...initial.sheets,...wb.changes()}},pre=r.classId+'_';
+snapshot.sheets[pre+'Submissions']=[head,['private','教師測試','99','99::教師測試','private-code','','https://example.test/private',Date.now(),'作業']];
+const before=JSON.stringify(snapshot.sheets.Submissions),view=simulationView(snapshot,r.classId),actor='student|'+r.classId+'|99';
+assert.deepEqual(gallery(view,r.classId,actor).rows.map(w=>w.id).sort(),['private','real']);
+assert.deepEqual(gallery(snapshot,'').rows.map(w=>w.id),['real']);
+assert.equal(JSON.parse(view.sheets[pre+'Config'][1][0]).className,'本班');
+const eq=JSON.parse(view.sheets[pre+'Equipment'][1][0]);assert.equal(eq.elapsedMs,1234);assert.equal(eq.groups[0].members[0].seat,'1');assert(eq.groups[1].members.some(m=>m.seat==='99'));
+const ownBook=createWorkbook(view);assert(socialAction('socialLike',{workId:'real',liked:true},r.classId,view,ownBook,actor,false).ok);
+assert.deepEqual(Object.keys(ownBook.changes()),[pre+'Likes']);assert.equal(JSON.stringify(snapshot.sheets.Submissions),before);assert.equal(gallery(snapshot,'').rows[0].likes,0);
+const changed={...snapshot,sheets:{...snapshot.sheets,...ownBook.changes()}};assert.equal(gallery(simulationView(changed,r.classId),r.classId,actor).rows.find(w=>w.id==='real').likes,1);
+console.log('PASS: 99 sees real classmates plus private accounts; normal students cannot see private work or test likes; all writes stay private; normal class name and live equipment status.');

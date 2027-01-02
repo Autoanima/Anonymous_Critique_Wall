@@ -2,7 +2,7 @@ import {detectCamera} from './camera.mjs';
 import {Buffer} from 'node:buffer';
 // The gateway is intentionally public for login and the public gallery. Every
 // private action is authorized by the migrated classroom credentials below.
-import {SIMULATION_SEATS,isSimulation,validSimulationToken,setupSimulation,simulationPhotoLink} from './simulation.mjs';
+import {SIMULATION_SEATS,isSimulation,validSimulationToken,setupSimulation,simulationPhotoLink,simulationView} from './simulation.mjs';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { createWorkbook } from './workbook.mjs';
 import { createDomain } from './domain.mjs';
@@ -100,7 +100,8 @@ Deno.serve(async(req)=>{
     const fingerprint=createHash('sha256').update(JSON.stringify([action,cls,p])).digest('hex');
     let external:any=null,photoDone=false;
     for(let attempt=0;attempt<10;attempt++){
-      const snapshot=await rpc('classroom_snapshot');
+      let snapshot=await rpc('classroom_snapshot');
+      if(isSimulation(snapshot,cls)&&validSimulationToken(snapshot,cls,p.simulationToken))snapshot=simulationView(snapshot,cls);
       const deleted=await db('classroom_deleted_classes?select=class_id,class_name,deleted_at,purge_after,status,last_error');
       if(action==='photoAccess'){
         try{
@@ -277,6 +278,7 @@ Deno.serve(async(req)=>{
         }else value=socialAction(action,p,cls,snapshot,wb,actor,teacher);
         if(value?.rows&&action==='socialGallery'){
           const uploads=await db('classroom_uploads?class_id=eq.'+encodeURIComponent(target)+'&select=id,submission_id,parent_work_id,camera');
+          if(simulation&&target===cls)uploads.push(...await db('classroom_uploads?class_id=eq.'+encodeURIComponent(socialConfig(snapshot,cls).simulationSource)+'&select=id,submission_id,parent_work_id,camera'));
           value.rows.forEach((w:any)=>{w.camera=uploads.find((u:any)=>w.revisionVersion?u.id===w.revisionVersion:u.submission_id===w.id)?.camera||null;});
         }
 

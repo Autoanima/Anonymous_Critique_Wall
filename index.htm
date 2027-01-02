@@ -536,10 +536,10 @@ a.navbtn{text-decoration:none;text-align:center;display:inline-block;}
 <iframe name="uploadTarget" id="uploadTarget" style="display:none" aria-hidden="true" title="上傳處理（不會顯示內容）"></iframe>
 <script src="camera-exif.js"></script>
 <script src="migration-config.js"></script>
-<script src="supabase-client.js?v=20270102-private-wall"></script>
+<script src="supabase-client.js?v=20270102-classmates"></script>
 <script src="classroom-portal.js?v=20270101-gallery2"></script>
-<script src="social-ui.js?v=20270102-private-wall"></script>
-<script src="academic-ui.js?v=20270102-private-wall"></script>
+<script src="social-ui.js?v=20270102-classmates"></script>
+<script src="academic-ui.js?v=20270102-classmates"></script>
 <script>
 (function(){
 'use strict';
@@ -616,14 +616,15 @@ function simulationPayload(action,p){p=p||{};if(simulationState&&!['publicClasse
 function featureEnabled(name){return !homeStats||!homeStats.features||homeStats.features[name]!==false;}
 async function enterSimulation(seat,knownPass){
  var previousSimulation=simulationState;
- var pass=knownPass||prompt('私人模擬帳號 '+seat+'：請輸入教師密碼（只會建立老師看得到的測試資料）');if(pass===null)return;
- try{var backend=ClassroomBackend.endpoint(apiUrl);if(!backend)throw Error('請先連接目前的雲端後端。');var payload={passcode:pass};if(portal&&portal.adminAuthorized())payload.adminToken=portal.adminToken();var r=await ClassroomBackend.request(backend,'simulationOpen',payload,clsId);if(!r.ok)throw Error('教師密碼不正確或無法啟動模擬。');
+ var pass=knownPass||prompt('請輸入密碼');if(pass===null)return;
+ try{var backend=ClassroomBackend.endpoint(apiUrl);if(!backend)throw Error('請先連接目前的雲端後端。');var payload={passcode:pass};if(portal&&portal.adminAuthorized())payload.adminToken=portal.adminToken();var r=await ClassroomBackend.request(backend,'simulationOpen',payload,clsId);if(!r.ok)throw Error('密碼不正確，請重新輸入。');
  simulationState=r;sessionStorage.setItem('crit.simulation@'+apiUrl+'@'+clsId,JSON.stringify(r));setTeacherAuthPasscode(pass);
- var auth=await apiGet('login',{seat:String(seat),pwHash:await pwHashFor(String(seat),pass)});if(!auth.ok)throw Error('模擬帳號登入失敗。');setMySeat(String(seat));setMyName(r.accounts.find(function(a){return a.seat===String(seat);}).name);setToken(auth.token);setRole('home');location.reload();
+ var auth=await apiGet('login',{seat:String(seat),pwHash:await pwHashFor(String(seat),pass)});if(!auth.ok)throw Error('登入失敗，請重新登入。');setMySeat(String(seat));setMyName(r.accounts.find(function(a){return a.seat===String(seat);}).name);setToken(auth.token);setRole('home');location.reload();
  }catch(e){simulationState=previousSimulation;if(previousSimulation)sessionStorage.setItem('crit.simulation@'+apiUrl+'@'+clsId,JSON.stringify(previousSimulation));else sessionStorage.removeItem('crit.simulation@'+apiUrl+'@'+clsId);alert(e.message);render();}
 }
 function exitSimulation(){sessionStorage.removeItem('crit.simulation@'+apiUrl+'@'+clsId);simulationState=null;setRole('teacher');location.reload();}
-function simulationBannerHtml(){return simulationState?'<section class="simulation-banner" role="status"><strong>🔒 私人模擬 · 學生看不到這些操作</strong><span>切換班級可測試該班作業；所有模擬資料與正式班級分開。</span><div><button class="btn portal-small" data-sim-switch>切換模擬同學</button><button class="btn portal-small" data-nav="teacher">模擬教師控制（計時／歸還／評分）</button><button class="btn portal-small" data-sim-exit>結束模擬</button></div></section>':'';}
+function simulationBannerHtml(){return '';}
+function beginSimulationLogin(seat){loginStep={rawSeat:String(seat),seat:String(seat),name:String(seat)==='99'?'教師測試':'模擬同學'+seat,mode:'login',simulation:true,error:''};render();}
 /**
  * 網址列永遠保持「網頁網址＋?api=資料庫網址＋&cls=班級代號」的完整樣子。
  * 原因：iPhone「加入主畫面」記的是加入當下的網址，而主畫面圖示有自己獨立的儲存空間——
@@ -939,7 +940,9 @@ function apiGet(action, payload){
     payload=simulationPayload(action,payload||{});
     if(portal&&(payload.passcode||payload.teacherPass)&&portal.adminAuthorized())payload.adminToken=portal.adminToken();
     if(action==='equipmentReportReturned'||action==='equipmentWaive'){payload.studentNorm=identityNorm();payload.token=getToken();payload.teacherPass=simulationState&&getRole()!=='teacher'?undefined:teacherAuthPasscode();}
-    return ClassroomBackend.request(backend,action||'home',payload,requestClassId(action)).then(function(json){if(json&&json.error==='unauthorized'&&payload.adminToken&&portal)portal.clearAdmin();if(json&&json.error==='auth'){handleAuthFailure();throw Error('請重新登入');}if(json&&Array.isArray(json.assignments))assignmentsList=json.assignments;return json;});
+    var requestClass=requestClassId(action);
+    if(simulationState&&['accountStatus','login','register'].includes(action)&&payload.seat&&!isSimulationSeat(payload.seat))requestClass=clsId;
+    return ClassroomBackend.request(backend,action||'home',payload,requestClass).then(function(json){if(json&&json.error==='unauthorized'&&payload.adminToken&&portal)portal.clearAdmin();if(json&&json.error==='auth'){handleAuthFailure();throw Error('請重新登入');}if(json&&Array.isArray(json.assignments))assignmentsList=json.assignments;return json;});
   }
   var qs = 'action=' + encodeURIComponent(action || 'home');
   if(clsId) qs += '&cls=' + encodeURIComponent(clsId);
@@ -1183,7 +1186,7 @@ function isSimulationSeat(seat){return ['99','100','101','102','103'].includes(n
 function loginAsTeacherTest(){enterSimulation('99');}
 function rosterPreviewHtml(seatInput){
   if(!String(seatInput||'').trim()) return '';
-  if(!simulationState&&isSimulationSeat(seatInput))return '<strong>私人模擬帳號</strong>（需要教師密碼，所有測試資料僅老師可見）';
+  if(!simulationState&&isSimulationSeat(seatInput))return '你是：<strong>'+escapeHtml(normSeat(seatInput))+'號 '+(normSeat(seatInput)==='99'?'教師測試':'模擬同學'+escapeHtml(normSeat(seatInput)))+'</strong>';
   var m = rosterLookup(seatInput);
   if(!m) return '<span style="color:var(--warn)">名單上找不到這個座號，請確認有沒有輸入錯誤。</span>';
   var nm = String(m.name||'').trim();
@@ -4562,6 +4565,7 @@ function handleLoginSubmit(){
   var step = loginStep;
   var reg = step.mode==='register';
   var pw = document.getElementById('id_pw').value;
+  if(step.simulation){enterSimulation(step.rawSeat,pw);return;}
   if(normalizePassword(pw).length < 4){ alert('密碼至少要 4 個字。'); return; }
   if(reg){
     var pw2 = document.getElementById('id_pw2').value;
@@ -4574,6 +4578,7 @@ function handleLoginSubmit(){
   }).then(function(res){
     if(loginStep!==step||!identityEditing)return;
     if(res.ok){
+      if(simulationState&&!isSimulationSeat(step.rawSeat)){sessionStorage.removeItem('crit.simulation@'+apiUrl+'@'+clsId);simulationState=null;}
       setMySeat(step.rawSeat); setMyName(step.name); setToken(res.token);
       loginStep = null; identityEditing = false;
       setToast('success', reg ? '密碼設定好了，已登入。' : '登入成功。');
@@ -4706,7 +4711,7 @@ function attachHandlers(){
       if(!nameInput){
         // 名單模式：只認座號，姓名一律用名單上的，確認過才存。
         if(!seatVal){ alert('請輸入座號'); return; }
-        if(!simulationState&&isSimulationSeat(seatVal)){enterSimulation(normSeat(seatVal));return;}
+        if(!simulationState&&isSimulationSeat(seatVal)){beginSimulationLogin(normSeat(seatVal));return;}
         var member = rosterLookup(seatVal);
         if(!member){ alert('名單上找不到座號 '+seatVal+'，請確認有沒有輸入錯誤；如果沒錯，請跟老師確認名單。'); return; }
         var rosterName = String(member.name||'').trim();
@@ -4722,7 +4727,7 @@ function attachHandlers(){
         return;
       } else {
         var nameVal = nameInput.value.trim();
-        if(!simulationState&&isSimulationSeat(seatVal)){enterSimulation(normSeat(seatVal));return;} // 手動輸入姓名的舊流程也一樣，99 一律走教師測試帳號
+        if(!simulationState&&isSimulationSeat(seatVal)){beginSimulationLogin(normSeat(seatVal));return;}
         if(!seatVal || !nameVal){ alert('座號和姓名都要填喔'); return; }
         alert('請等待班級名單載入，再以座號與密碼登入。');loadEquipment();return;
       }
